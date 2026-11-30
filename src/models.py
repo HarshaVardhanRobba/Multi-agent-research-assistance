@@ -202,6 +202,9 @@ class RunState(BaseModel):
     budget: BudgetState
     plan: Plan | None = None
     sq_status: dict[str, SQStatus] = Field(default_factory=dict)
+    # Sub-questions select picked for the current round, researched in parallel: {sq_id: pass number}.
+    # Pass 1 is the first research pass, pass 2 a revision. Cleared by the supervisor.
+    current_batch: dict[str, int] = Field(default_factory=dict)
     findings: list[Finding] = Field(default_factory=list)
     sources: list[SourceRecord] = Field(default_factory=list)
     decisions: list[Decision] = Field(default_factory=list)

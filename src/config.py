@@ -149,6 +149,7 @@ class Settings:
     extraction_timeout_seconds: float = 10
     max_extracted_chars: int = 6000
     max_download_bytes: int = 2_000_000
+    max_parallel_research: int = 5  # sub-questions researched at the same time (1 = one by one)
 
     @classmethod
     def from_env(cls, env_file: str | Path | None = None) -> "Settings":
@@ -195,6 +196,7 @@ class Settings:
             extraction_timeout_seconds=_float("EXTRACTION_TIMEOUT_SECONDS", 10),
             max_extracted_chars=_int("MAX_EXTRACTED_CHARS", 6000),
             max_download_bytes=_int("MAX_DOWNLOAD_BYTES", 2_000_000),
+            max_parallel_research=max(1, _int("MAX_PARALLEL_RESEARCH", 5)),
         )
 
     def with_overrides(self, **kw) -> "Settings":
