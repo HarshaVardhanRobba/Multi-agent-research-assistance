@@ -6,13 +6,31 @@
 
 ## Result
 
-| Metric | Value |
-|---|---|
-| End-to-end report latency (p95) | < 5 minutes |
-| Citation validation rate | 100% (unresolved citations trigger regeneration) |
-| Run durability | Process kill and resume with zero replay from start |
-| Cost enforcement | Hard ceiling per run enforced in graph code, not prompts |
-| Debuggability | Full step-level trace available for every run via API |
+Measured on 2026-11-30 with `gpt-4o-mini` for every role, Tavily search, and the default budgets
+(150k tokens, 15 searches, $1.00, 240 s). Each run was checked by `scripts/evaluate.py`: report not a
+code fallback, every `[F-xxx]` maps to a validated finding, every cited web page was actually fetched,
+trace has planner, researcher, supervisor and writer steps, caps respected, event stream ends cleanly.
+
+| Metric | Sub-questions in parallel (current) | One at a time (earlier build) |
+|---|---|---|
+| Runs measured | 8 | 5 |
+| Runs passing every evaluation check | 8 / 8 | 5 / 5 |
+| Median time, question to cited report | 67.8 s (range 57.8–85.9 s) | 169.9 s (range 150.7–196.8 s) |
+| Median tokens per run | 61,780 (39k–95k) | 56,160 (42k–65k) |
+| Median cost per run | $0.012 ($0.008–$0.018) | $0.011 ($0.008–$0.012) |
+| Median web searches per run | 11.5 (cap 15) | 11 (cap 15) |
+| Median cited findings per report | 36 | 30 |
+| Citations pointing at unknown findings left in the text | 0 | 0 |
+
+| Property | How it holds | Evidence |
+|---|---|---|
+| Citation validity | Unknown citation ids are stripped in code and listed in the report's verification notes | offline tests + every live run above |
+| Run durability | State, snapshot and active-run set commit to Redis in one transaction per step; a restarted worker resumes from the last committed step | offline crash-and-resume tests; one live run killed by a container rebuild resumed as attempt 2 without re-planning. The guide's formal kill test (Part 12.2) was not run |
+| Cost enforcement | Token, search, time and dollar caps checked in graph code before every search and model call, with a reserve kept for the writer | offline budget tests |
+| Debuggability | Every step's input, output, tool calls, tokens, cost and latency via `GET /research/{id}/trace` | every live run above |
+
+Not measured: p95 latency (too few runs), behaviour under concurrent users, and quality of the reports beyond the
+automated citation checks.
 
 **Demo:** [90-second walkthrough — question in, cited report out, trace inspection](#)
 
@@ -86,44 +104,178 @@ This project's Researcher agent issues live search via Tavily, fetches and extra
 
 ---
 
-## Architecture
+## System Architecture
 
 ```
-Research Question
-        │
-        ▼
-   Planner Agent  ──────────────────────────────────────────────────────────────────┐
-   (sub-question plan)                                                               │
-        │                                                                            │
-        ▼                                                                            │
-  Supervisor  ◄──────────────────── LangGraph Shared State ──────────────────────►  │
-  (routes, reviews, enforces budgets)                                               │
-        │                                                                            │
-        ▼                                                                            │
- Researcher Agent                                                                    │
- (live search → page fetch → content extract → finding record)                      │
-        │                                                                            │
-        ▼                                                                            │
-  Supervisor  (plan covered? sources sufficient? budget remaining?)                  │
-        │                                    │                                       │
-     yes ▼                               no, revise ──────────────────► one resend ─┘
-        │
-        ▼
-  Writer Agent
-  (findings → report with citation markers)
-        │
-        ▼
-  Citation Validator
-  (every marker resolved against finding record — reject and regenerate if not)
-        │
-        ▼
-  Redis  ◄──── Run State written after every node (run id, plan, findings, tokens)
-        │
-        ▼
-  FastAPI  →  POST /research  →  run id
-             GET  /research/{id}  →  status + report
-             GET  /research/{id}/trace  →  full step log
++-------------------+      POST /research  (202 + run_id)      +-----------------------------+
+|                   | ---------------------------------------> |        FastAPI Layer        |
+|    API Client     |      GET  /research/{id}                 |  - Bearer token auth        |
+| (curl, evaluate.py| <--------------------------------------- |    (secrets.compare_digest) |
+|  scripts, UI)     |      GET  /research/{id}/trace           |  - Rate limit (Redis count) |
+|                   | <======= GET /research/{id}/events ===== |  - SSE event stream         |
++-------------------+          (SSE, resumable by seq)         +--------------+--------------+
+                                                                               |
+                                               create_run / schedule / recover() + sweeper
+                                               lock (SET NX + token) + heartbeat per run
+                                                                               v
++-----------------------------------------------------------------------------------------------+
+|                         LangGraph State Machine  (Orchestrator, graph.py)                     |
+|                                                                                               |
+|  [Planner] --> [Select batch] --> [Researcher x N in parallel] --> [Supervisor x N]           |
+|                   ^    |            one per sub-question             |                        |
+|                   |    |            (MAX_PARALLEL_RESEARCH)          | approve / skip /       |
+|                   |    |                                             | revise (max 1, code)   |
+|                   +----|---------------------------------------------+                        |
+|                        |                                                                      |
+|                        +-- all sub-questions done OR budget gone --> [Writer] --> END         |
+|                                                    (cited report, or code fallback report)    |
+|                                                                                               |
+|  Every node runs through one wrapper:  check lock -> reuse snapshot if step already done ->   |
+|  tick active clock -> run -> trace step (tokens, cost, latency, tool calls) ->                |
+|  commit state + snapshot in ONE Redis transaction -> emit event                               |
+|                                                                                               |
+|  BudgetService (budget.py): token / search / time / $ caps checked in code before every       |
+|  search and model call; a reserve is kept for the Writer; downtime is never charged.          |
++-------+-----------------------+-------------------------+-------------------------+-----------+
+        |                       |                         |                         |
+        | persist after         | structured calls        | search + fetch          | 2nd source
+        | EVERY node            | (forced function call,  | (Researcher only)       | (Researcher,
+        |                       |  Pydantic-validated)    |                         |  pass 1)
+        v                       v                         v                         v
++---------------------+ +----------------------+ +-------------------------+ +------------------------+
+|  Redis 7 (AOF on)   | |  OpenAI API (llm.py) | |  Tavily Search API      | | arxiv-graphrag service |
+| - Run state JSON    | | - Planner: Plan      | |  (search.py, in thread) | | (graphrag_client.py)   |
+| - Step snapshots    | | - Extract: ClaimsOut | |           |             | | POST /ask + X-API-Key  |
+| - Active-runs set   | | - Supervisor:        | |           v             | |   |                    |
+| - Per-run cache     | |     DecisionOut      | |  Web pages (extract.py) | |   v                    |
+|   (search, pages)   | | - Writer: ReportDraft| | - SSRF guard, re-checked| | FastAPI :8000          |
+| - Run locks         | | - 1 repair retry,    | |   on every redirect hop | |  +- Neo4j (graph)      |
+| - Rate-limit counts | |   tenacity retries   | | - httpx, size cap       | |  +- Postgres/pgvector  |
+| - Event list +      | | - tokens charged to  | | - trafilatura text      | | cited arXiv passage -> |
+|   Pub/Sub channel   | |   the run budget     | | - quotes verified       | |   one finding          |
++---------------------+ +----------------------+ +-------------------------+ +------------------------+
 ```
+
+How a run flows:
+1. `POST /research` stores a queued run in Redis, emits `run_queued` and schedules it; the client gets a run id at once.
+2. The Planner turns the question into up to 5 sub-questions with search queries.
+3. Select picks every open sub-question; one Researcher per sub-question runs at the same time. Each one
+   searches Tavily, fetches pages through the SSRF guard, asks OpenAI for claims with exact quotes, and keeps
+   a claim only if its quote is really on the page. On pass 1 it can also ask the GraphRAG service.
+4. The Supervisor approves, skips, or asks for one revision with new queries; code decides alone when the
+   revision limit, searches or budget are used up.
+5. The Writer sees only the finding registry. Code strips any citation to an unknown finding, adds known
+   limitations, and falls back to a report built from the findings if the writer fails.
+6. Every step is committed to Redis with a snapshot, so a killed worker's run is picked up by the sweeper
+   and continues from the last finished step. Events stream to the client over SSE.
+
+## How This Project and the GraphRAG Project Work Together
+
+Two separate projects, two separate jobs. This project answers **open questions from the live web**. The
+arxiv-graphrag project answers **questions about a fixed set of arXiv papers** it has already read and
+stored as a knowledge graph. This project can call it as a second, optional evidence source.
+
+| | Multi-Agent Research Assistant (this project) | arxiv-graphrag (separate project) |
+|---|---|---|
+| Purpose | Research any question and return a fully cited report | Answer questions about a curated arXiv paper collection |
+| Knowledge source | The live web, found through Tavily at question time | arXiv papers ingested ahead of time (default topic: retrieval-augmented generation) |
+| How it finds evidence | Search, fetch pages, extract claims with exact quotes | Vector search over paper chunks (Postgres + pgvector) and graph search over extracted entities and relations (Neo4j) |
+| Output | A multi-section report; every claim cites a finding `[F-001]` that links to a fetched page | One answer citing paper chunk ids, with a citation check |
+| Freshness | As fresh as the web today | Only as fresh as the last ingest |
+| Strength | Breadth: any topic, many sources | Depth: connections between papers, methods and concepts |
+| Runs as | API on port 8001 (Docker), Redis | API on port 8000, UI on 8501, Neo4j, Postgres (Docker) |
+
+Combined, a report gets web breadth plus paper-level evidence when the question touches the papers GraphRAG holds.
+
+### Where GraphRAG is called
+
+GraphRAG is used **only by the Researcher**, **only on research pass 1** of each sub-question (not on revisions),
+**once per sub-question**, after the web research for that sub-question has finished, and only when `GRAPHRAG_URL`
+is set. Planner, Supervisor and Writer never call it.
+
+```
+ Question
+    |
+    v
+ [1 Planner] --------- OpenAI ---------> 2-5 sub-questions, each with 1-3 search queries
+    |
+    v
+ [2 Select] ---------- picks every open sub-question (up to MAX_PARALLEL_RESEARCH) for this round
+    |
+    v
+ [3 Researcher, one per sub-question, all at the same time]
+    |
+    |   3a  Web path (every pass)
+    |       for each query:  Tavily search --> URL policy (no duplicates, max 2 pages per domain)
+    |                          --> fetch page (SSRF guard, size cap) --> trafilatura text
+    |                          --> OpenAI extract: up to 3 claims, each with an exact quote
+    |                          --> keep a claim ONLY if its quote is really on the page
+    |                          --> finding  origin="web",  source_url = the fetched page
+    |
+    |   3b  GraphRAG path (pass 1 only, when GRAPHRAG_URL is set)  <-- THE CONNECTION POINT
+    |       POST {GRAPHRAG_URL}/ask   {"question": <the sub-question>, "top_k": 5, "hops": 2}
+    |       header X-API-Key: GRAPHRAG_TOKEN
+    |                          |
+    |                          v
+    |       arxiv-graphrag: route the question -> vector search (pgvector) and/or graph search (Neo4j)
+    |                       -> generate an answer citing paper chunks -> check its own citations
+    |                          |
+    |                          v
+    |       accepted only if citations_ok is true and the answer was not redirected
+    |       (skipped if a budget already stopped this research pass)
+    |                          --> finding  origin="graphrag"
+    |                              claim      = first sentence of the GraphRAG answer
+    |                              snippet    = the cited paper passage, verbatim
+    |                              source_url = https://arxiv.org/abs/<paper id>
+    |
+    v
+ Findings registry  F-001, F-002, ...  (web and GraphRAG findings together, numbered across the run)
+    |
+    v
+ [4 Supervisor] ------ OpenAI ---------> approve / skip / revise once (revision = web path only)
+    |
+    v  (loop back to Select until every sub-question is closed or a budget runs out)
+ [5 Writer] ---------- OpenAI ---------> report that cites findings, e.g. "... [F-007]"
+    |
+    v
+ Code checks citations, adds limitations, renders references:
+    - [F-003] Redis persistence docs. https://redis.io/docs/... (retrieved 2026-11-30)
+    - [F-007] DuetRAG: Collaborative Retrieval-Augmented Generation (graphrag). https://arxiv.org/abs/2405.13002 (retrieved 2026-11-30)
+```
+
+### What the GraphRAG output becomes in this project
+
+| GraphRAG `/ask` response field | Used as |
+|---|---|
+| `answer` (first sentence, citation markers removed) | the finding's `claim` |
+| `citations` -> first cited entry in `passages` | which paper passage backs the claim |
+| passage `text` (title, author and date lines removed) | the finding's `snippet` (the quote) |
+| passage `doc_id` | `source_url` = `https://arxiv.org/abs/<doc_id>` |
+| `Title:` line of the passage | `source_title` |
+| `citations_ok` false, or `redirected` true | rejected: no finding is added |
+
+A GraphRAG finding is treated like any other: the Supervisor sees it when judging coverage, the Writer may cite
+it, and the reference list labels it `(graphrag)`. Web findings must pass the exact-quote check against the page
+this project fetched; GraphRAG findings rely on GraphRAG's own citation check instead, because the passage comes
+from GraphRAG's store, not from a page this project downloaded.
+
+### When GraphRAG is off or fails
+
+- `GRAPHRAG_URL` empty: step 3b is skipped. Everything else works the same.
+- GraphRAG down, slow (30 s timeout), wrong key (401), or no usable cited answer: the Researcher records a
+  `graphrag` tool call in the trace with the outcome and carries on. A run never fails because of GraphRAG.
+- Inside Docker, `127.0.0.1` is the container itself, so `docker-compose.yml` points the API at
+  `http://host.docker.internal:8000`. Set `GRAPHRAG_DOCKER_URL=` (empty) in `.env` to turn it off there.
+
+### Setting it up
+
+1. Start the GraphRAG stack in its own folder: `docker compose up -d` (backend on 8000, UI on 8501).
+2. Optional but recommended: put the same random value in GraphRAG's `.env` as `API_KEY=` and in this project's
+   `.env` as `GRAPHRAG_TOKEN=`, then recreate GraphRAG's containers:
+   `docker compose up -d --force-recreate backend frontend` (a plain restart does not reload `.env`).
+3. In this project's `.env`: `GRAPHRAG_URL=http://127.0.0.1:8000`.
+4. Check the link: `.\.venv\Scripts\python.exe scripts/check_graphrag.py "How does DuetRAG improve retrieval-augmented generation?"`
+   It must end with `[ OK ]`.
 
 ---
 
@@ -132,12 +284,13 @@ Research Question
 | Layer | Technology |
 |---|---|
 | Agent orchestration | LangGraph |
-| LLM inference | Claude API (claude-sonnet-4-6) |
+| LLM inference | OpenAI API (`gpt-4o-mini` in the measurements; one model per role is configurable) |
 | Live search | Tavily |
+| Page extraction | httpx + trafilatura, with an SSRF guard re-checked on every redirect |
+| Optional second source | arxiv-graphrag service over HTTP |
 | Run state persistence | Redis |
-| API | FastAPI |
+| API | FastAPI + server-sent events |
 | Schema validation | Pydantic |
-| Monitoring | Prometheus + Grafana |
 
 ---
 
@@ -165,41 +318,42 @@ Research Question
 
 ## Resume Line
 
-Built a multi-agent research system with Planner / Researcher / Writer / Supervisor topology over LangGraph; enforced hard per-run cost caps in graph code; persisted durable run state in Redis so crashed processes resume without replay; exposed step-level traces for every run via API endpoint.
+Built a multi-agent research system (LangGraph, OpenAI API, Tavily) with supervisor and worker topology, durable run state in Redis that resumes after a process kill, per-run token, search and time caps, and step-level tracing exposed through an API [median 68 s and $0.012 per fully cited report; 8/8 evaluation runs passed every citation and trace check; parallel research cut median latency 2.5x].
 
 ---
 
 ## Setup
 
-```bash
-git clone https://github.com/your-org/multi-agent-research-assistant
-cd multi-agent-research-assistant
-cp .env.example .env          # add Claude API key, Tavily key, Redis credentials
-make install
-make up                       # starts Redis and FastAPI via docker-compose
+```powershell
+cp .env.example .env                      # add OpenAI and Tavily keys, a 16+ character API_AUTH_TOKEN, model names
+python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts/check_openai.py gpt-4o-mini   # must print [ OK ]
+docker compose up -d --build              # Redis + the API on http://localhost:8001
 ```
 
 ```bash
-curl -X POST http://localhost:8000/research \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What are the main scaling bottlenecks in transformer inference?"}'
+curl -X POST http://localhost:8001/research \
+  -H "Authorization: Bearer $API_AUTH_TOKEN" -H "Content-Type: application/json" \
+  -d '{"question": "How do LangGraph checkpointers persist agent state?", "budget_overrides": {"max_total_tokens": 40000}}'
+# returns 202: {"run_id": "run_0123456789ab", "status": "queued", "links": {...}}
 
-# returns: {"run_id": "run_abc123"}
+curl -H "Authorization: Bearer $API_AUTH_TOKEN" http://localhost:8001/research/run_0123456789ab
+# status, per-sub-question results, budget use, and the cited report when complete
 
-curl http://localhost:8000/research/run_abc123
-# returns: status + fully cited report when complete
+curl -H "Authorization: Bearer $API_AUTH_TOKEN" http://localhost:8001/research/run_0123456789ab/trace
+# every step: agent, input, output, tool calls, tokens, cost, latency
 
-curl http://localhost:8000/research/run_abc123/trace
-# returns: full step-by-step log of every agent, input, output, tokens, latency
+curl -N -H "Authorization: Bearer $API_AUTH_TOKEN" http://localhost:8001/research/run_0123456789ab/events
+# live server-sent events, ending with report_completed or run_failed
 ```
 
 ---
 
 ## Running Tests
 
-```bash
-make test-unit          # isolated agent schema tests, budget enforcement tests
-make test-integration   # state graph transitions, Redis persistence, search failure paths
-make test-e2e           # full pipeline from question to cited report
-make test-chaos         # kill-and-resume test against a live run
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q                       # offline: fake model, search and pages on fakeredis
+$env:REAL_REDIS_URL="redis://localhost:6379/15"               # optional: store tests also on a real Redis (db 15 is wiped)
+.\.venv\Scripts\python.exe -m pytest -q
+.\.venv\Scripts\python.exe scripts/evaluate.py "Your question"  # live end-to-end check against the running API
 ```
