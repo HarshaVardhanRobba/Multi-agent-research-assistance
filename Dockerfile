@@ -22,5 +22,5 @@ USER app
 
 EXPOSE 8000
 
-# src/api.py must expose `app` (FastAPI). One process: run state lives in Redis, locks guard each run.
-CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+# api.app_factory builds the FastAPI app from the environment. Run state lives in Redis; locks guard each run.
+CMD ["uvicorn", "api:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8000"]

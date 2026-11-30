@@ -17,6 +17,11 @@ services:
     env_file: .env
     environment:
       - REDIS_URL=redis://redis:6379/0
+      # Inside the container 127.0.0.1 is the container itself; this reaches the GraphRAG API on the host.
+      # Set GRAPHRAG_DOCKER_URL= (empty) in .env to turn GraphRAG off for the container.
+      - GRAPHRAG_URL=${GRAPHRAG_DOCKER_URL-http://host.docker.internal:8000}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8001:8000"      # 8001 so it does not clash with arxiv-graphrag on 8000
     depends_on:
