@@ -1,0 +1,3 @@
+# Frontend only. The API image uses ../requirements.txt.
+streamlit==1.67.0
+httpx==0.29.0

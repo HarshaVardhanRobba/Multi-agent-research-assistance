@@ -27,6 +27,26 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    environment:
+      - API_BASE_URL=http://api:8000
+      # Only the token is passed, not the whole .env: the frontend never sees the OpenAI or Tavily keys.
+      - API_AUTH_TOKEN=${API_AUTH_TOKEN:?Set API_AUTH_TOKEN in .env}
+    ports:
+      # Bound to this machine only: anyone who can open the page can start (paid) research runs.
+      - "127.0.0.1:8502:8501"
+    depends_on:
+      api:
+        condition: service_healthy
     restart: unless-stopped
 
 volumes:

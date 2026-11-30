@@ -31,3 +31,6 @@ redis_data/
 docker-compose.yml
 Dockerfile
 .dockerignore
+
+# The frontend has its own image (frontend/Dockerfile)
+frontend/

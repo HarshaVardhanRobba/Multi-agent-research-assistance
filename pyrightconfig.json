@@ -1,7 +1,7 @@
 {
     "venvPath": ".",
     "venv": ".venv",
-    "extraPaths": ["src", "tests"],
-    "include": ["src", "tests", "scripts"],
+    "extraPaths": ["src", "tests", "frontend"],
+    "include": ["src", "tests", "scripts", "frontend"],
     "exclude": ["**/__pycache__", ".venv", "graft", "data"]
 }

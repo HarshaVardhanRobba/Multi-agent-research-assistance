@@ -328,8 +328,15 @@ Built a multi-agent research system (LangGraph, OpenAI API, Tavily) with supervi
 cp .env.example .env                      # add OpenAI and Tavily keys, a 16+ character API_AUTH_TOKEN, model names
 python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe scripts/check_openai.py gpt-4o-mini   # must print [ OK ]
-docker compose up -d --build              # Redis + the API on http://localhost:8001
+docker compose up -d --build              # Redis, the API on :8001 and the web UI on :8502
 ```
+
+Open **http://localhost:8502**, type a question and press *Start research*. The page shows each step live,
+then the cited report (downloadable as Markdown), the sub-questions with the supervisor's decisions, every
+finding with its quote, every source with its fetch status, and the step-by-step trace. The UI calls the API
+server-side, so the token stays out of the browser; it listens on this machine only (127.0.0.1).
+
+The same API can be used directly:
 
 ```bash
 curl -X POST http://localhost:8001/research \
