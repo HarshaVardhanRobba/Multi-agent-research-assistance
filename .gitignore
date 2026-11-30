@@ -1,0 +1,10 @@
+.env
+__pycache__/
+venv/
+.venv/
+.pytest_cache/
+redis_data/
+data/*.jsonl
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
