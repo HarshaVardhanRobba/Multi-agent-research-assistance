@@ -1,6 +1,14 @@
-# Part 6 live check: sources rules, SSRF guard, real page fetches, Tavily, Redis store.
-# Needs Redis running and TAVILY_API_KEY set. Run from the project root:
-#   $env:PYTHONPATH="src"; .venv\Scripts\python scripts/check_part6.py
+r"""Part 6 live check: sources rules, SSRF guard, real page fetches, Tavily, Redis store.
+Needs Redis running and TAVILY_API_KEY set.
+
+Run from the project root in PowerShell:
+    .\.venv\Scripts\python.exe scripts/check_part6.py
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import asyncio, warnings; warnings.filterwarnings("ignore")
 from sources import *
 from models import *

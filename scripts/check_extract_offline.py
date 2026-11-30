@@ -1,6 +1,13 @@
-# Part 6 offline check: page extractor statuses against a fake web server (no network).
-# Run from the project root:
-#   $env:PYTHONPATH="src"; .venv\Scripts\python scripts/check_extract_offline.py
+r"""Part 6 offline check: page extractor statuses against a fake web server (no network).
+
+Run from the project root in PowerShell:
+    .\.venv\Scripts\python.exe scripts/check_extract_offline.py
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 import asyncio, warnings; warnings.filterwarnings("ignore")
 import httpx
 from config import Settings
