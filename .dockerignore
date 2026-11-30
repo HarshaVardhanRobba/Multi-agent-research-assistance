@@ -1,0 +1,33 @@
+# Secrets: passed at run time through env_file, never copied into the image
+.env
+.env.*
+!.env.example
+
+# Local environments and caches
+.venv/
+venv/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Repo and editor files
+.git/
+.gitignore
+.ignore
+.vscode/
+.idea/
+*.swp
+
+# Not needed at run time
+tests/
+graft/
+data/
+redis_data/
+docker-compose.yml
+Dockerfile
+.dockerignore
