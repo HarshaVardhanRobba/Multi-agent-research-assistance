@@ -1,4 +1,4 @@
-"""Settings read from the environment (and .env). No model name has a built-in default."""
+"""Settings read from the environment (and .env). Model calls go through the LLM gateway, which holds the provider keys."""
 
 from __future__ import annotations
 
@@ -75,24 +75,6 @@ def _prices() -> dict[str, tuple[float, float]]:
         return {}
 
 
-def _all_prices(extract_model: str) -> dict[str, tuple[float, float]]:
-    """MODEL_PRICES_JSON, plus EXTRACT_PRICE_* for the extract model when the table lacks it."""
-    prices = _prices()
-    price_in = _env("EXTRACT_PRICE_IN_PER_MTOK")
-    price_out = _env("EXTRACT_PRICE_OUT_PER_MTOK")
-    if extract_model and price_in and price_out and extract_model not in prices:
-        prices[extract_model] = (
-            _float("EXTRACT_PRICE_IN_PER_MTOK", 0.0),
-            _float("EXTRACT_PRICE_OUT_PER_MTOK", 0.0),
-        )
-    return prices
-
-
-def _model(name: str) -> str:
-    """Role variable wins, else OPENAI_MODEL, else empty (no built-in default)."""
-    return _env(name) or _env("OPENAI_MODEL")
-
-
 def _is_placeholder(token: str) -> bool:
     t = token.strip().lower()
     return (
@@ -106,7 +88,8 @@ def _is_placeholder(token: str) -> bool:
 @dataclass(frozen=True)
 class Settings:
     # keys
-    openai_api_key: str = ""
+    gateway_url: str = ""  # OpenAI-compatible LLM gateway, e.g. http://gateway:8000/v1
+    gateway_key: str = ""  # this project's tenant key ("research-assistant")
     tavily_api_key: str = ""
     api_auth_token: str = ""
     graphrag_url: str = ""
@@ -117,14 +100,7 @@ class Settings:
     redis_url: str = "redis://localhost:6379/0"
     run_ttl_seconds: int = 86400
 
-    # models
-    planner_model: str = ""
-    writer_model: str = ""
-    extract_model: str = ""
-    supervisor_model: str = ""
-    extract_fallback_model: str = ""  # optional, empty means no fallback
-    resolve_model: str = ""  # optional, falls back to supervisor_model
-    reasoning_effort: str = ""
+    # optional local price table (the gateway reports real cost per call; this is only a fallback)
     model_prices: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     # hard budgets
@@ -137,6 +113,7 @@ class Settings:
     max_revision_attempts: int = 1
     writer_reserve_fraction: float = 0.25
     writer_reserve_seconds: float = 45
+    max_run_cost_usd: float = 0.50  # dollar ceiling per run, read from the gateway's /usage/{run_id}
 
     # run supervision
     lock_ttl_seconds: int = 30
@@ -154,10 +131,9 @@ class Settings:
     @classmethod
     def from_env(cls, env_file: str | Path | None = None) -> "Settings":
         load_dotenv(env_file or ROOT / ".env", override=False)
-        extract_model = _model("EXTRACT_MODEL")
-        supervisor_model = _model("SUPERVISOR_MODEL")
         return cls(
-            openai_api_key=_env("OPENAI_API_KEY"),
+            gateway_url=_env("GATEWAY_URL").rstrip("/"),
+            gateway_key=_env("GATEWAY_KEY"),
             tavily_api_key=_env("TAVILY_API_KEY"),
             api_auth_token=_env("API_AUTH_TOKEN"),
             graphrag_url=_env("GRAPHRAG_URL").rstrip("/"),
@@ -166,16 +142,7 @@ class Settings:
             rate_limit_per_minute=_int("RATE_LIMIT_PER_MINUTE", 20),
             redis_url=_env("REDIS_URL", "redis://localhost:6379/0"),
             run_ttl_seconds=_int("RUN_TTL_SECONDS", 86400),
-            planner_model=_model("PLANNER_MODEL"),
-            writer_model=_model("WRITER_MODEL"),
-            
-            extract_model=extract_model,
-            supervisor_model=supervisor_model,
-            
-            extract_fallback_model=_env("EXTRACT_FALLBACK_MODEL"),
-            resolve_model=_env("RESOLVE_MODEL") or supervisor_model,
-            reasoning_effort=_env("OPENAI_REASONING_EFFORT"),
-            model_prices=_all_prices(extract_model),
+            model_prices=_prices(),
             
             max_sub_questions=_int("MAX_SUB_QUESTIONS", 5),
             max_searches_per_sub_question=_int("MAX_SEARCHES_PER_SUB_QUESTION", 3),
@@ -187,6 +154,7 @@ class Settings:
             
             writer_reserve_fraction=_float("WRITER_RESERVE_FRACTION", 0.25),
             writer_reserve_seconds=_float("WRITER_RESERVE_SECONDS", 45),
+            max_run_cost_usd=_float("MAX_RUN_COST_USD", 0.50),
             lock_ttl_seconds=_int("LOCK_TTL_SECONDS", 30),
             sweep_interval_seconds=_int("SWEEP_INTERVAL_SECONDS", 15),
             results_per_search=_int("RESULTS_PER_SEARCH", 4),
@@ -212,16 +180,12 @@ class Settings:
             problems.append("API_AUTH_TOKEN is a placeholder value")
         elif len(token) < 16:
             problems.append("API_AUTH_TOKEN is shorter than 16 characters")
-        if not self.openai_api_key:
-            problems.append("OPENAI_API_KEY is missing")
-        for role, value in (
-            ("PLANNER_MODEL", self.planner_model),
-            ("WRITER_MODEL", self.writer_model),
-            ("EXTRACT_MODEL", self.extract_model),
-            ("SUPERVISOR_MODEL", self.supervisor_model),
-        ):
-            if not value:
-                problems.append(f"{role} is unset (set it or OPENAI_MODEL)")
+        if not self.gateway_url:
+            problems.append("GATEWAY_URL is missing (the LLM gateway, e.g. http://localhost:8000/v1)")
+        if not self.gateway_key:
+            problems.append("GATEWAY_KEY is missing (the research-assistant key from the gateway's GATEWAY_KEYS)")
+        if self.max_run_cost_usd <= 0:
+            problems.append(f"MAX_RUN_COST_USD must be above 0, got {self.max_run_cost_usd}")
         if not 0 <= self.max_revision_attempts <= 2:
             problems.append(
                 f"MAX_REVISION_ATTEMPTS must be 0 to 2, got {self.max_revision_attempts}"

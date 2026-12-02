@@ -23,6 +23,7 @@ STATUS_LABEL = {
     "completed": ("Completed", "green"),
     "completed_partial": ("Completed (partial)", "orange"),
     "failed": ("Failed", "red"),
+    "budget_exceeded": ("Stopped: cost ceiling", "orange"),
 }
 SQ_LABEL = {
     "completed": ":green[approved]",
@@ -128,7 +129,7 @@ with st.sidebar:
     if health.get("status") == "ok":
         st.success("API connected", icon=":material/check_circle:")
         st.caption(
-            f"Redis: {health.get('redis')} · Cost cap: {'on' if health.get('cost_cap_active') else 'off (no prices)'}"
+            f"Redis: {health.get('redis')} · LLM gateway: {'set' if health.get('llm_gateway') else 'missing'}"
             f" · GraphRAG: {'on' if health.get('graphrag') else 'off'}"
         )
     else:
@@ -193,8 +194,8 @@ def render_run(run_id: str) -> None:
     cols = st.columns(6)
     cols[0].metric("Active time", f"{b['active_seconds']:.0f} s")
     cols[1].metric("Tokens", f"{b['tokens_used']:,}", help=f"cap {b['max_total_tokens']:,}")
-    cols[2].metric("Cost", f"${b['cost_usd']:.4f}" if b["cost_cap_active"] else "n/a",
-                   help=None if b["cost_cap_active"] else "Set MODEL_PRICES_JSON to track cost")
+    cols[2].metric("Cost", f"${b.get('gateway_cost_usd', b['cost_usd']):.4f}",
+                   help=f"reported by the LLM gateway; ceiling ${b.get('max_run_cost_usd', 0):.2f}")
     cols[3].metric("Web searches", f"{b['searches_used']} / {b['max_total_searches']}")
     cols[4].metric("Findings", state["counts"]["findings"])
     report = state.get("report") or {}

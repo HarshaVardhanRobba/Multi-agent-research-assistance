@@ -32,7 +32,21 @@ from search import Hit, SearchResult, TavilySearch
 from sources import SourcePolicy, canonicalize_url, domain_of, passage_in_text
 from store import Store
 
-# Output token limits per role. Reasoning models spend hidden tokens inside these.
+# Which gateway request class and X-Feature each agent uses. The gateway maps classes to real models.
+ROLES: dict[str, tuple[str, str]] = {  # agent -> (feature, request class)
+    "planner": ("planner", "smart"),
+    "researcher": ("researcher", "fast"),  # summarising pages and extracting findings
+    "supervisor": ("supervisor", "fast"),  # checking output against the plan
+    "writer": ("writer", "smart"),
+}
+
+
+def role(agent: str) -> dict[str, str]:
+    feature, request_class = ROLES[agent]
+    return {"feature": feature, "request_class": request_class}
+
+
+# Output token limits per role.
 PLANNER_MAX_TOKENS = 1500
 EXTRACT_MAX_TOKENS = 1200
 SUPERVISOR_MAX_TOKENS = 600
@@ -68,11 +82,12 @@ class Planner:
         self.llm = llm
         self.settings = settings
 
-    async def plan(self, question: str, budget: BudgetState) -> tuple[Optional[Plan], LLMResult]:
+    async def plan(self, run_id: str, question: str, budget: BudgetState) -> tuple[Optional[Plan], LLMResult]:
         cap = budget.max_sub_questions
         user = f"Question: {question}\n\nReturn at most {cap} sub-questions."
         result = await self.llm.structured(
-            PLANNER_SYSTEM, user, Plan, self.settings.planner_model, PLANNER_MAX_TOKENS, budget
+            PLANNER_SYSTEM, user, Plan, run_id=run_id, max_tokens=PLANNER_MAX_TOKENS, budget=budget,
+            **role("planner"),
         )
         if result.parsed is None:
             return None, result
@@ -319,15 +334,11 @@ class Researcher:
         if not ok:
             return reason
 
-        model = self.settings.extract_model
-        result = await self.llm.structured(system, user, ClaimsOut, model, EXTRACT_MAX_TOKENS, run.budget)
-        if result.parsed is None and self.settings.extract_fallback_model:
-            self._add_usage(out, result)
-            ok, reason = self.budget.allow_call(run.budget, estimate(system + user) + EXTRACT_MAX_TOKENS)
-            if not ok:
-                return reason
-            model = self.settings.extract_fallback_model
-            result = await self.llm.structured(system, user, ClaimsOut, model, EXTRACT_MAX_TOKENS, run.budget)
+        # Provider failover happens inside the gateway, so there is no fallback model here.
+        result = await self.llm.structured(
+            system, user, ClaimsOut, run_id=run.run_id, max_tokens=EXTRACT_MAX_TOKENS, budget=run.budget,
+            **role("researcher"),
+        )
         self._add_usage(out, result)
 
         claims = result.parsed.claims[:max_claims] if result.parsed else []
@@ -350,8 +361,8 @@ class Researcher:
             )
             kept += 1
         out.tool_calls.append(
-            {"tool": "extract", "url": canon, "model": model, "claims": len(claims), "kept": kept,
-             "error": result.error}
+            {"tool": "extract", "url": canon, "class": result.request_class, "status": result.status,
+             "providers": result.providers, "claims": len(claims), "kept": kept, "error": result.error}
         )
         return None
 
@@ -456,10 +467,11 @@ class Supervisor:
             return self._code(sq.id, has, f"budget exhausted: {reason}"), None
 
         result = await self.llm.structured(
-            SUPERVISOR_SYSTEM, user, DecisionOut, self.settings.supervisor_model, SUPERVISOR_MAX_TOKENS, run.budget
+            SUPERVISOR_SYSTEM, user, DecisionOut, run_id=run.run_id, max_tokens=SUPERVISOR_MAX_TOKENS,
+            budget=run.budget, **role("supervisor"),
         )
-        if result.parsed is None:
-            return self._code(sq.id, has, f"supervisor model failed: {result.error}"), result
+        if result.parsed is None:  # invalid output, or the gateway was still down after one retry
+            return self._code(sq.id, has, f"supervisor model failed ({result.status}): {result.error}"), result
         out = result.parsed
         used = {_norm_query(q) for q in sq.search_queries}
         queries = [q.strip() for q in out.refined_queries if q.strip() and _norm_query(q) not in used][:2]
@@ -512,10 +524,11 @@ class Writer:
         if not ok:
             return None, None, reason
         result = await self.llm.structured(
-            WRITER_SYSTEM, self.registry(run), ReportDraft, self.settings.writer_model, WRITER_MAX_TOKENS, run.budget
+            WRITER_SYSTEM, self.registry(run), ReportDraft, run_id=run.run_id, max_tokens=WRITER_MAX_TOKENS,
+            budget=run.budget, **role("writer"),
         )
         if result.parsed is None:
-            return None, result, f"writer model failed: {result.error}"
+            return None, result, f"writer model failed ({result.status}): {result.error}"
         report = build_report(result.parsed, run)
         if report is None:
             return None, result, "the writer's draft had no valid citations"

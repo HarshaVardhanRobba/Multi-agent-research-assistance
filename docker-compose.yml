@@ -19,11 +19,16 @@ services:
       - REDIS_URL=redis://redis:6379/0
       # Inside the container 127.0.0.1 is the container itself; this reaches the GraphRAG API on the host.
       # Set GRAPHRAG_DOCKER_URL= (empty) in .env to turn GraphRAG off for the container.
-      - GRAPHRAG_URL=${GRAPHRAG_DOCKER_URL-http://host.docker.internal:8000}
+      - GRAPHRAG_URL=${GRAPHRAG_DOCKER_URL-http://host.docker.internal:8002}
+      # LLM gateway, reached by service name over the shared llm-net network.
+      - GATEWAY_URL=http://gateway:8000/v1
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
-      - "8001:8000"      # 8001 so it does not clash with arxiv-graphrag on 8000
+      - "8001:8000"      # 8001: the LLM gateway owns 8000, Graph RAG uses 8002
+    networks:
+      - default
+      - llm-net          # only the API calls the LLM gateway; redis and frontend stay private
     depends_on:
       redis:
         condition: service_healthy
@@ -48,6 +53,11 @@ services:
       api:
         condition: service_healthy
     restart: unless-stopped
+
+networks:
+  # Shared with the LLM gateway. Create it once: docker network create llm-net
+  llm-net:
+    external: true
 
 volumes:
   redis_data:

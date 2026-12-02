@@ -183,7 +183,7 @@ stored as a knowledge graph. This project can call it as a second, optional evid
 | Output | A multi-section report; every claim cites a finding `[F-001]` that links to a fetched page | One answer citing paper chunk ids, with a citation check |
 | Freshness | As fresh as the web today | Only as fresh as the last ingest |
 | Strength | Breadth: any topic, many sources | Depth: connections between papers, methods and concepts |
-| Runs as | API on port 8001 (Docker), Redis | API on port 8000, UI on 8501, Neo4j, Postgres (Docker) |
+| Runs as | API on port 8001 (Docker), Redis | API on port 8002, UI on 8501, Neo4j, Postgres (Docker) |
 
 Combined, a report gets web breadth plus paper-level evidence when the question touches the papers GraphRAG holds.
 
@@ -265,15 +265,15 @@ from GraphRAG's store, not from a page this project downloaded.
 - GraphRAG down, slow (30 s timeout), wrong key (401), or no usable cited answer: the Researcher records a
   `graphrag` tool call in the trace with the outcome and carries on. A run never fails because of GraphRAG.
 - Inside Docker, `127.0.0.1` is the container itself, so `docker-compose.yml` points the API at
-  `http://host.docker.internal:8000`. Set `GRAPHRAG_DOCKER_URL=` (empty) in `.env` to turn it off there.
+  `http://host.docker.internal:8002`. Set `GRAPHRAG_DOCKER_URL=` (empty) in `.env` to turn it off there.
 
 ### Setting it up
 
-1. Start the GraphRAG stack in its own folder: `docker compose up -d` (backend on 8000, UI on 8501).
+1. Start the GraphRAG stack in its own folder: `docker compose up -d` (backend on 8002, UI on 8501).
 2. Optional but recommended: put the same random value in GraphRAG's `.env` as `API_KEY=` and in this project's
    `.env` as `GRAPHRAG_TOKEN=`, then recreate GraphRAG's containers:
    `docker compose up -d --force-recreate backend frontend` (a plain restart does not reload `.env`).
-3. In this project's `.env`: `GRAPHRAG_URL=http://127.0.0.1:8000`.
+3. In this project's `.env`: `GRAPHRAG_URL=http://127.0.0.1:8002`.
 4. Check the link: `.\.venv\Scripts\python.exe scripts/check_graphrag.py "How does DuetRAG improve retrieval-augmented generation?"`
    It must end with `[ OK ]`.
 

@@ -35,6 +35,7 @@ class BudgetOverrides(BaseModel):
     max_cost_usd: Optional[float] = Field(None, gt=0)
     max_duration_seconds: Optional[float] = Field(None, ge=10)
     max_revision_attempts: Optional[int] = Field(None, ge=0)
+    max_run_cost_usd: Optional[float] = Field(None, gt=0)
 
 
 class ResearchRequest(BaseModel):
@@ -72,6 +73,11 @@ def _summary(run: RunState) -> dict[str, Any]:
             "active_seconds": round(b.active_seconds, 1),
             "max_duration_seconds": b.max_duration_seconds,
             "exceeded_reason": b.exceeded_reason,
+            # The run's real spend, as the LLM gateway reports it (GET /v1/usage/{run_id}).
+            "gateway_cost_usd": round(b.gateway_cost_usd, 6),
+            "max_run_cost_usd": b.max_run_cost_usd,
+            "gateway_calls": b.gateway_calls,
+            "gateway_failovers": b.gateway_failovers,
         },
         "report": run.report.model_dump(mode="json") if run.report else None,
     }
@@ -151,7 +157,8 @@ def create_app(
         body = {
             "status": "ok" if redis_ok else "degraded",
             "redis": "connected" if redis_ok else "unreachable",
-            "cost_cap_active": bool(settings.model_prices),
+            "cost_cap_active": True,  # MAX_RUN_COST_USD, checked against the gateway after every agent step
+            "llm_gateway": settings.gateway_url,
             "graphrag": bool(settings.graphrag_url),
         }
         return JSONResponse(status_code=200 if redis_ok else 503, content=body)

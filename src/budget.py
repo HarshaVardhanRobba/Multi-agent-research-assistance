@@ -17,6 +17,7 @@ OVERRIDABLE = (
     "max_cost_usd",
     "max_duration_seconds",
     "max_revision_attempts",
+    "max_run_cost_usd",
 )
 
 
@@ -92,8 +93,11 @@ class BudgetService:
 
     # ── Recording ───────────────────────────────────────────────────────
 
-    def record_llm(self, b: BudgetState, model: str, input_tokens: int, output_tokens: int) -> float:
-        cost = self.pricing.cost(model, input_tokens, output_tokens)
+    def record_llm(
+        self, b: BudgetState, model: str, input_tokens: int, output_tokens: int, cost_usd: Optional[float] = None
+    ) -> float:
+        """Charge a model call. cost_usd, when given, is the real cost reported by the gateway."""
+        cost = cost_usd if cost_usd else self.pricing.cost(model, input_tokens, output_tokens)
         b.input_tokens += input_tokens
         b.output_tokens += output_tokens
         b.cost_usd += cost

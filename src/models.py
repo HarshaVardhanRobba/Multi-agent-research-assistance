@@ -24,9 +24,12 @@ class RunStatus(str, Enum):
     COMPLETED = "completed"
     COMPLETED_PARTIAL = "completed_partial"
     FAILED = "failed"
+    BUDGET_EXCEEDED = "budget_exceeded"  # the gateway reported the run past MAX_RUN_COST_USD
 
 
-TERMINAL_STATUSES: set[RunStatus] = {RunStatus.COMPLETED, RunStatus.COMPLETED_PARTIAL, RunStatus.FAILED}
+TERMINAL_STATUSES: set[RunStatus] = {
+    RunStatus.COMPLETED, RunStatus.COMPLETED_PARTIAL, RunStatus.FAILED, RunStatus.BUDGET_EXCEEDED
+}
 
 
 class SQStatus(str, Enum):
@@ -153,6 +156,7 @@ class BudgetState(BaseModel):
     writer_reserve_fraction: float
     writer_reserve_seconds: float
     cost_cap_active: bool = False  # False when no model prices are configured
+    max_run_cost_usd: float = 0.50  # ceiling on the gateway's reported cost for this run
 
     # counters
     searches_by_sub_question: dict[str, int] = Field(default_factory=dict)
@@ -164,6 +168,10 @@ class BudgetState(BaseModel):
     active_seconds: float = 0.0  # wall clock spent while a worker held the run
     last_tick_epoch: float | None = None
     exceeded_reason: str | None = None
+    # Read from the gateway's GET /usage/{run_id} after every agent step: the run's real cost.
+    gateway_cost_usd: float = 0.0
+    gateway_calls: int = 0
+    gateway_failovers: int = 0
 
     @property
     def total_tokens(self) -> int:

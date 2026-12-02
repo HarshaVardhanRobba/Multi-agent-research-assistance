@@ -1,5 +1,6 @@
 langgraph==1.2.24
 openai==3.60.0
+langchain-openai==1.8.5        # ChatOpenAI pointed at the LLM gateway (src/llm.py)
 tavily-python==0.8.5
 redis==8.2.0
 fastapi==0.165.0
@@ -13,3 +14,4 @@ python-dotenv==1.2.4
 pytest==9.2.0
 pytest-asyncio==1.5.0
 fakeredis==2.41.0
+respx==0.23.1

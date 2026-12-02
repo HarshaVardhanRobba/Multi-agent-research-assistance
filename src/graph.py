@@ -17,7 +17,7 @@ from budget import BudgetService
 from config import Settings
 from extract import PageExtractor
 from graphrag_client import make_graphrag
-from llm import LLM
+from llm import LLM, fetch_usage, make_llm
 from models import DecisionType, RunState, RunStatus, SQStatus, TraceStep
 from report import fallback_report
 from search import TavilySearch
@@ -54,20 +54,26 @@ class Services:
     researcher: Researcher
     supervisor: Supervisor
     writer: Writer
+    usage_fetcher: Callable[[str], Awaitable[Optional[dict]]] = fetch_usage
 
 
 def build_services(
     settings: Settings,
     store: Optional[Store] = None,
-    llm_client: Any = None,
+    llm_factory: Callable[..., Any] = make_llm,
     search: Optional[TavilySearch] = None,
     extractor: Optional[PageExtractor] = None,
     graphrag: Any = "default",
+    usage_fetcher: Callable[[str], Awaitable[Optional[dict]]] = fetch_usage,
+    sleep: Optional[Callable[[float], Any]] = None,
 ) -> Services:
-    """The shared pieces. Every argument can be replaced, which is how tests avoid real services."""
+    """The shared pieces. Every argument can be replaced, which is how tests avoid real services.
+
+    All model calls go through the LLM gateway via llm_factory (make_llm by default).
+    """
     store = store or Store.from_url(settings.redis_url, settings.run_ttl_seconds)
     budgets = BudgetService(settings)
-    llm = LLM(settings, budgets, client=llm_client)
+    llm = LLM(settings, budgets, factory=llm_factory, **({"sleep": sleep} if sleep else {}))
     researcher = Researcher(
         settings,
         budgets,
@@ -85,6 +91,7 @@ def build_services(
         researcher=researcher,
         supervisor=Supervisor(llm, settings, budgets),
         writer=Writer(llm, settings, budgets),
+        usage_fetcher=usage_fetcher,
     )
 
 
@@ -259,15 +266,46 @@ class Orchestrator:
                 await self._fail(run, error)
                 return {"run": run}
 
+            if agent is not None:  # after every agent step, read the run's real cost from the gateway
+                await self._check_gateway_cost(run, node)
+
             run.done_keys.append(key)
             await self._check_lock(run.run_id)
             await self.store.commit(run, snapshot_key=key)
             await self.store.emit(run.run_id, f"{node}_done", {"stage": run.stage, "status": run.status.value, **info.get("event", {})})
-            if run.status in (RunStatus.COMPLETED, RunStatus.COMPLETED_PARTIAL):
-                await self.store.emit(run.run_id, "report_completed", {"status": run.status.value})
+            if run.status in (RunStatus.COMPLETED, RunStatus.COMPLETED_PARTIAL, RunStatus.BUDGET_EXCEEDED):
+                await self.store.emit(run.run_id, "report_completed", {
+                    "status": run.status.value, "cost_usd": run.budget.gateway_cost_usd,
+                    "calls": run.budget.gateway_calls,
+                })
             return {"run": run}
 
         return wrapped
+
+    async def _check_gateway_cost(self, run: RunState, node: str) -> None:
+        """GET {GATEWAY_URL}/usage/{run_id}. At or past MAX_RUN_COST_USD, research stops like any other budget."""
+        try:
+            usage = await self.s.usage_fetcher(run.run_id)
+        except Exception as exc:  # the cost check must never break a run; the token caps still apply
+            log.warning("could not read gateway usage for run %s: %s", run.run_id, exc)
+            return
+        if not usage:
+            return
+        b = run.budget
+        b.gateway_cost_usd = float(usage.get("cost_usd", 0.0))
+        b.gateway_calls = int(usage.get("calls", 0))
+        b.gateway_failovers = int(usage.get("failovers", 0))
+        if b.gateway_cost_usd >= b.max_run_cost_usd:
+            if not b.exceeded_reason:
+                b.exceeded_reason = (
+                    f"gateway cost ceiling reached (${b.gateway_cost_usd:.4f} >= ${b.max_run_cost_usd:.2f})"
+                )
+            if node == "writer":  # the report is already written; the run still ends as over budget
+                run.status = RunStatus.BUDGET_EXCEEDED
+
+    @staticmethod
+    def cost_ceiling_hit(run: RunState) -> bool:
+        return run.budget.gateway_cost_usd >= run.budget.max_run_cost_usd
 
     async def _fail(self, run: RunState, error: str) -> None:
         run.status = RunStatus.FAILED
@@ -280,9 +318,9 @@ class Orchestrator:
 
     async def planner_node(self, run: RunState) -> tuple[RunState, dict]:
         run.status = RunStatus.PLANNING
-        plan, result = await self.s.planner.plan(run.question, run.budget)
-        if plan is None:
-            raise PlannerFailed(f"planner returned no valid plan: {result.error}")
+        plan, result = await self.s.planner.plan(run.run_id, run.question, run.budget)
+        if plan is None:  # nothing can be researched without a plan, so this step failing fails the run
+            raise PlannerFailed(f"planner returned no valid plan ({result.status}): {result.error}")
         run.plan = plan
         run.sq_status = {sq.id: SQStatus.PENDING for sq in plan.sub_questions}
         run.status = RunStatus.RESEARCHING
@@ -402,6 +440,17 @@ class Orchestrator:
 
     async def writer_node(self, run: RunState) -> tuple[RunState, dict]:
         run.status = RunStatus.WRITING
+        if self.cost_ceiling_hit(run):
+            # Over the dollar ceiling: no more model calls. Deliver the findings as a code-built report.
+            report, problem = fallback_report(run, "the run reached its MAX_RUN_COST_USD ceiling"), "cost ceiling"
+            run.report = report
+            run.status = RunStatus.BUDGET_EXCEEDED
+            run.stage = "written"
+            return run, {
+                "input": {"findings": len(run.findings)},
+                "output": {"fallback": True, "cited": len(report.cited_ids), "problem": problem},
+                "event": {"fallback": True, "cited": len(report.cited_ids)},
+            }
         report, _, problem = await self.s.writer.write(run)
         if report is None:
             report = fallback_report(run, problem or "the writer did not produce a report")
