@@ -75,3 +75,14 @@ def clean_env(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(config, "load_dotenv", lambda *a, **kw: False)
     return monkeypatch
+
+
+@pytest.fixture(autouse=True)
+def _stop_fake_gateways():
+    """Stop any fake gateway (respx router) a test started, so mocks never leak into the next test."""
+    yield
+    import fakes
+
+    for gateway in list(fakes.ACTIVE):
+        gateway.stop()
+    fakes.SLEEPS.clear()

@@ -7,7 +7,7 @@ import fakeredis.aioredis
 import httpx
 import pytest
 
-from fakes import Crash, FakeOpenAI, FakeTavily, make_orchestrator, tool_response
+from fakes import Crash, FakeOpenAI, FakeTavily, crash_once, make_orchestrator, tool_response
 from models import DecisionType, RunStatus, SQStatus, SourceStatus
 
 QUESTION = "How does Redis persist data to disk?"
@@ -69,8 +69,9 @@ async def test_revise_without_queries_becomes_code_decision(monkeypatch):
 
 async def test_crash_mid_research_resumes_without_redoing_work(monkeypatch):
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    llm = FakeOpenAI(crash=("DecisionOut", 1))  # dies in the first supervisor step
+    llm = FakeOpenAI()
     orch, _, tavily = make_orchestrator(monkeypatch, redis=redis, llm=llm)
+    crash_once(orch.s.supervisor, "decide")  # dies in the first supervisor step
     run = await orch.create_run(QUESTION)
     with pytest.raises(Crash):
         await orch.execute(run.run_id)
@@ -96,8 +97,9 @@ async def test_crash_mid_research_resumes_without_redoing_work(monkeypatch):
 
 async def test_downtime_is_not_charged(monkeypatch):
     redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
-    llm = FakeOpenAI(crash=("DecisionOut", 1))
+    llm = FakeOpenAI()
     orch, _, tavily = make_orchestrator(monkeypatch, redis=redis, llm=llm)
+    crash_once(orch.s.supervisor, "decide")
     run = await orch.create_run(QUESTION)
     with pytest.raises(Crash):
         await orch.execute(run.run_id)
@@ -201,24 +203,10 @@ async def test_sub_questions_are_researched_in_parallel(monkeypatch):
 
 
 async def test_parallel_research_overlaps_in_time(monkeypatch):
-    import asyncio as aio
-
-    from fakes import CLAIMS
-
-    async def slow_claims(kwargs, n):  # every extraction takes 0.3 s
-        await aio.sleep(0.3)
-        return tool_response(CLAIMS)
-
-    class SlowOpenAI(FakeOpenAI):
-        async def create(self, **kwargs):
-            if kwargs["tool_choice"]["function"]["name"] == "ClaimsOut":
-                self.calls.append("ClaimsOut")
-                return await slow_claims(kwargs, 0)
-            return await super().create(**kwargs)
-
     timings = {}
     for parallel in (1, 2):
-        orch, llm, _ = make_orchestrator(monkeypatch, llm=SlowOpenAI(), max_parallel_research=parallel)
+        slow = FakeOpenAI(delays={"ClaimsOut": 0.3})  # every extraction takes 0.3 s
+        orch, llm, _ = make_orchestrator(monkeypatch, llm=slow, max_parallel_research=parallel)
         start = time.perf_counter()
         run = await run_once(orch)
         timings[parallel] = time.perf_counter() - start

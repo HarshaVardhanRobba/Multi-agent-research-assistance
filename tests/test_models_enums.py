@@ -25,6 +25,7 @@ EXPECTED = {
         "completed",
         "completed_partial",
         "failed",
+        "budget_exceeded",
     ],
     SQStatus: [
         "pending",
@@ -61,7 +62,7 @@ def _member_id(param):
 
 
 @pytest.mark.parametrize(
-    "enum, count", [(RunStatus, 7), (SQStatus, 6), (SourceStatus, 10), (DecisionType, 3)], ids=_member_id
+    "enum, count", [(RunStatus, 8), (SQStatus, 6), (SourceStatus, 10), (DecisionType, 3)], ids=_member_id
 )
 def test_member_count(enum, count):
     assert len(enum) == count
@@ -119,10 +120,12 @@ def test_unknown_value_rejected(enum):
 
 
 def test_terminal_statuses_exact():
-    assert TERMINAL_STATUSES == {RunStatus.COMPLETED, RunStatus.COMPLETED_PARTIAL, RunStatus.FAILED}
+    assert TERMINAL_STATUSES == {
+        RunStatus.COMPLETED, RunStatus.COMPLETED_PARTIAL, RunStatus.FAILED, RunStatus.BUDGET_EXCEEDED
+    }
 
 
-@pytest.mark.parametrize("value", ["completed", "completed_partial", "failed"])
+@pytest.mark.parametrize("value", ["completed", "completed_partial", "failed", "budget_exceeded"])
 def test_terminal_contains(value):
     assert RunStatus(value) in TERMINAL_STATUSES
 

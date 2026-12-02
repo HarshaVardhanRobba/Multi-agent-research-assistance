@@ -36,7 +36,8 @@ def test_health_needs_no_token(make_client):
     client, _ = make_client()
     with client:
         body = client.get("/health").json()
-    assert body == {"status": "ok", "redis": "connected", "cost_cap_active": True, "graphrag": False}
+    assert body == {"status": "ok", "redis": "connected", "cost_cap_active": True,
+                    "llm_gateway": "http://gateway.test/v1", "graphrag": False}
 
 
 @pytest.mark.parametrize("headers", [{}, {"Authorization": "Bearer wrong-token-xxxxxxxx"}, {"Authorization": TOKEN}])

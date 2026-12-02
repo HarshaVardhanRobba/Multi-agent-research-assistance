@@ -211,7 +211,7 @@ def test_finished_false_for_active_statuses(status):
     assert make_run(status=status).finished is False
 
 
-@pytest.mark.parametrize("status", ["completed", "completed_partial", "failed"])
+@pytest.mark.parametrize("status", ["completed", "completed_partial", "failed", "budget_exceeded"])
 def test_finished_true_for_terminal_statuses(status):
     assert make_run(status=status).finished is True
 

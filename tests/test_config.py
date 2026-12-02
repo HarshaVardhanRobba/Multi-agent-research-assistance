@@ -9,29 +9,22 @@ from config import Settings
 from conftest import CONFIG_VARS
 
 VALID_TOKEN = "a3f9c1e7b2d84f60a1c5e9d3"  # 24 random-looking characters, not a placeholder
-ROLE_VARS = {
-    "PLANNER_MODEL": "planner_model",
-    "WRITER_MODEL": "writer_model",
-    "EXTRACT_MODEL": "extract_model",
-    "SUPERVISOR_MODEL": "supervisor_model",
-}
+GATEWAY_VARS = {"GATEWAY_URL": "gateway_url", "GATEWAY_KEY": "gateway_key"}
 
 
 def valid_settings(**kw: Any) -> Settings:
     data: dict[str, Any] = dict(
-        openai_api_key="sk-test",
+        gateway_url="http://gateway.test/v1",
+        gateway_key="gw-key",
         api_auth_token=VALID_TOKEN,
-        planner_model="m",
-        writer_model="m",
-        extract_model="m",
-        supervisor_model="m",
     )
     data.update(kw)
     return Settings(**data)
 
 
 def test_clean_env_covers_the_main_variables():
-    for name in ["OPENAI_API_KEY", "TAVILY_API_KEY", "API_AUTH_TOKEN", "OPENAI_MODEL", "MODEL_PRICES_JSON", *ROLE_VARS]:
+    for name in ["GATEWAY_URL", "GATEWAY_KEY", "MAX_RUN_COST_USD", "TAVILY_API_KEY", "API_AUTH_TOKEN",
+                 "MODEL_PRICES_JSON"]:
         assert name in CONFIG_VARS
 
 
@@ -50,6 +43,7 @@ NUMERIC_DEFAULTS = {
     "max_revision_attempts": 1,
     "writer_reserve_fraction": 0.25,
     "writer_reserve_seconds": 45,
+    "max_run_cost_usd": 0.50,
     "lock_ttl_seconds": 30,
     "sweep_interval_seconds": 15,
     "results_per_search": 4,
@@ -68,7 +62,7 @@ def test_clean_env_numeric_defaults(clean_env, field, expected):
 
 def test_clean_env_string_defaults(clean_env):
     s = Settings.from_env()
-    assert s.openai_api_key == ""
+    assert s.gateway_url == "" and s.gateway_key == ""
     assert s.tavily_api_key == ""
     assert s.api_auth_token == ""
     assert s.redis_url == "redis://localhost:6379/0"
@@ -88,13 +82,10 @@ def test_every_numeric_default_matches_the_dataclass(clean_env):
 @pytest.mark.parametrize(
     "var, field, value",
     [
-        ("OPENAI_API_KEY", "openai_api_key", "sk-abc"),
+        ("GATEWAY_URL", "gateway_url", "http://gateway:8000/v1"),
+        ("GATEWAY_KEY", "gateway_key", "gw-abc"),
         ("TAVILY_API_KEY", "tavily_api_key", "tvly-abc"),
         ("API_AUTH_TOKEN", "api_auth_token", VALID_TOKEN),
-        ("PLANNER_MODEL", "planner_model", "p-model"),
-        ("WRITER_MODEL", "writer_model", "w-model"),
-        ("EXTRACT_MODEL", "extract_model", "e-model"),
-        ("SUPERVISOR_MODEL", "supervisor_model", "s-model"),
         ("REDIS_URL", "redis_url", "redis://redis:6379/1"),
     ],
 )
@@ -117,6 +108,7 @@ def test_string_variables_are_read(clean_env, var, field, value):
         ("RESULTS_PER_SEARCH", "results_per_search", "6", 6),
         ("LOCK_TTL_SECONDS", "lock_ttl_seconds", "60", 60),
         ("MAX_EXTRACTED_CHARS", "max_extracted_chars", " 8000 ", 8000),  # surrounding spaces are trimmed
+        ("MAX_RUN_COST_USD", "max_run_cost_usd", "0.25", 0.25),
     ],
 )
 def test_numeric_variables_are_read(clean_env, var, field, raw, expected):
@@ -129,28 +121,17 @@ def test_empty_numeric_variable_uses_default(clean_env):
     assert Settings.from_env().max_total_searches == 15
 
 
-# ── Model fallback ───────────────────────────────────────────────────────
+# ── LLM gateway ──────────────────────────────────────────────────────────
 
 
-def test_only_openai_model_fills_all_roles(clean_env):
-    clean_env.setenv("OPENAI_MODEL", "base-model")
-    s = Settings.from_env()
-    for field in ROLE_VARS.values():
-        assert getattr(s, field) == "base-model"
+def test_gateway_url_trailing_slash_trimmed(clean_env):
+    clean_env.setenv("GATEWAY_URL", "http://localhost:8000/v1/")
+    assert Settings.from_env().gateway_url == "http://localhost:8000/v1"
 
 
-def test_role_variable_wins_for_its_role_only(clean_env):
-    clean_env.setenv("OPENAI_MODEL", "base-model")
-    clean_env.setenv("PLANNER_MODEL", "planner-special")
-    s = Settings.from_env()
-    assert s.planner_model == "planner-special"
-    assert s.writer_model == s.extract_model == s.supervisor_model == "base-model"
-
-
-def test_no_model_set_means_empty_strings(clean_env):
-    s = Settings.from_env()
-    for field in ROLE_VARS.values():
-        assert getattr(s, field) == ""
+def test_no_provider_keys_or_model_names_in_settings():
+    names = {f.name for f in dataclasses.fields(Settings)}
+    assert not {"openai_api_key", "planner_model", "writer_model", "extract_model", "supervisor_model"} & names
 
 
 # ── MODEL_PRICES_JSON ────────────────────────────────────────────────────
@@ -212,13 +193,13 @@ def test_non_numeric_float_raises_naming_the_variable(clean_env, var):
 
 def test_with_overrides_returns_new_object_and_keeps_original():
     original = valid_settings()
-    changed = original.with_overrides(max_total_tokens=1000, writer_model="other")
+    changed = original.with_overrides(max_total_tokens=1000, gateway_url="http://other/v1")
     assert changed is not original
     assert changed.max_total_tokens == 1000
-    assert changed.writer_model == "other"
+    assert changed.gateway_url == "http://other/v1"
     assert original.max_total_tokens == 150_000
-    assert original.writer_model == "m"
-    assert changed.planner_model == original.planner_model  # untouched fields carry over
+    assert original.gateway_url == "http://gateway.test/v1"
+    assert changed.gateway_key == original.gateway_key  # untouched fields carry over
 
 
 def test_with_overrides_rejects_unknown_field():
@@ -245,13 +226,14 @@ def _only_problem(settings: Settings) -> str:
     return problems[0]
 
 
-def test_missing_openai_key():
-    assert "OPENAI_API_KEY" in _only_problem(valid_settings(openai_api_key=""))
-
-
-@pytest.mark.parametrize("var, field", ROLE_VARS.items())
-def test_each_model_empty(var, field):
+@pytest.mark.parametrize("var, field", GATEWAY_VARS.items())
+def test_gateway_setting_missing(var, field):
     assert var in _only_problem(valid_settings(**{field: ""}))
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_run_cost_ceiling_must_be_positive(value):
+    assert "MAX_RUN_COST_USD" in _only_problem(valid_settings(max_run_cost_usd=value))
 
 
 def test_token_empty():
@@ -297,19 +279,19 @@ def test_writer_reserve_in_range(value):
 
 def test_several_problems_all_reported():
     problems = valid_settings(
-        openai_api_key="",
+        gateway_key="",
         api_auth_token="short",
-        writer_model="",
+        gateway_url="",
         max_revision_attempts=5,
         writer_reserve_fraction=0.9,
     ).serving_problems()
     text = "\n".join(problems)
     assert len(problems) == 5
-    for var in ["OPENAI_API_KEY", "API_AUTH_TOKEN", "WRITER_MODEL", "MAX_REVISION_ATTEMPTS", "WRITER_RESERVE_FRACTION"]:
+    for var in ["GATEWAY_KEY", "API_AUTH_TOKEN", "GATEWAY_URL", "MAX_REVISION_ATTEMPTS", "WRITER_RESERVE_FRACTION"]:
         assert var in text
 
 
 def test_clean_env_from_env_lists_every_missing_piece(clean_env):
     problems = "\n".join(Settings.from_env().serving_problems())
-    for var in ["API_AUTH_TOKEN", "OPENAI_API_KEY", *ROLE_VARS]:
+    for var in ["API_AUTH_TOKEN", *GATEWAY_VARS]:
         assert var in problems
