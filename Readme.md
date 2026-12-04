@@ -1,15 +1,17 @@
 # Multi-Agent Research Assistant
 
-> A production-grade multi-agent system that takes a research question and returns a fully cited report in under five minutes — with durable run state, per-run cost caps, and a step-level trace for every execution.
+> A multi-agent system that takes a research question and returns a fully cited report, with durable run state,
+> per-run cost caps, and a step-level trace for every run. Every model call goes through the
+> [self-healing LLM gateway](https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway).
 
 ---
 
 ## Result
 
-Measured on 2026-11-30 with `gpt-4o-mini` for every role, Tavily search, and the default budgets
-(150k tokens, 15 searches, $1.00, 240 s). Each run was checked by `scripts/evaluate.py`: report not a
-code fallback, every `[F-xxx]` maps to a validated finding, every cited web page was actually fetched,
-trace has planner, researcher, supervisor and writer steps, caps respected, event stream ends cleanly.
+**Direct model calls (measured 2026-11-30, before the gateway).** `gpt-4o-mini` for every role, Tavily search,
+default budgets (150k tokens, 15 searches, $1.00, 240 s). Each run was checked by `scripts/evaluate.py`: report not
+a code fallback, every `[F-xxx]` maps to a validated finding, every cited web page was actually fetched, trace has
+planner, researcher, supervisor and writer steps, caps respected, event stream ends cleanly.
 
 | Metric | Sub-questions in parallel (current) | One at a time (earlier build) |
 |---|---|---|
@@ -22,85 +24,60 @@ trace has planner, researcher, supervisor and writer steps, caps respected, even
 | Median cited findings per report | 36 | 30 |
 | Citations pointing at unknown findings left in the text | 0 | 0 |
 
+**Through the gateway, with the first-choice provider broken mid-run.** Groq (the gateway's first choice) was
+broken during a research run (`scripts/e2e_research.py` in the gateway repo):
+
+| Metric | Value |
+|---|---|
+| Run outcome | completed, in 48 s |
+| Gateway calls | 29 |
+| Calls served by OpenAI after failover | 28 |
+| Run cost | $0.028 |
+| Cost attribution | the gateway's dashboard showed cost by feature for planner, researcher, supervisor and writer separately |
+
 | Property | How it holds | Evidence |
 |---|---|---|
 | Citation validity | Unknown citation ids are stripped in code and listed in the report's verification notes | offline tests + every live run above |
-| Run durability | State, snapshot and active-run set commit to Redis in one transaction per step; a restarted worker resumes from the last committed step | offline crash-and-resume tests; one live run killed by a container rebuild resumed as attempt 2 without re-planning. The guide's formal kill test (Part 12.2) was not run |
-| Cost enforcement | Token, search, time and dollar caps checked in graph code before every search and model call, with a reserve kept for the writer | offline budget tests |
+| Run durability | State, snapshot and active-run set commit to Redis in one transaction per step; a restarted worker resumes from the last committed step | offline crash-and-resume tests; one live run killed by a container rebuild resumed as attempt 2 without re-planning. A formal kill test was not run |
+| Cost enforcement | Token, search, time and cost caps checked in graph code before every search and model call, with a reserve kept for the writer; the run's dollar ceiling is read from the gateway after every agent step | offline budget and gateway-cost tests |
+| Provider outages | The gateway retries and fails over; this project does not retry on top of it | the outage run above |
 | Debuggability | Every step's input, output, tool calls, tokens, cost and latency via `GET /research/{id}/trace` | every live run above |
 
-Not measured: p95 latency (too few runs), behaviour under concurrent users, and quality of the reports beyond the
-automated citation checks.
+Not measured: p95 latency (too few runs), behaviour under concurrent users, report quality beyond the automated
+citation checks, and the parallel-run table above repeated through the gateway.
 
-**Demo:** [90-second walkthrough — question in, cited report out, trace inspection](#)
+<!--
+## Screenshots
+
+Add the PNGs under docs/screenshots/, then remove this comment wrapper.
+
+![Streamlit UI during a run: each agent step appears live](docs/screenshots/ui-running.png)
+![A finished report with [F-xxx] citations and its reference list](docs/screenshots/report-citations.png)
+![The run trace: agent, tool calls, tokens, cost and latency per step](docs/screenshots/run-trace.png)
+-->
 
 ---
 
 ## Overview
 
-Most agent demos are fragile. They work once, on one machine, with one question, in the right mood. They have no memory of where they were if the process dies. They have no ceiling on what they spend. And when they return a bad answer, there is no way to find out why.
+Most agent demos work once, on one machine, with one question. They forget where they were if the process dies,
+have no ceiling on spend, and give no way to find out why an answer is bad. This project is built around the three
+properties that fix that: **durable state**, **enforced budgets**, and **step-level tracing**.
 
-This project is built around the three properties that separate a production agent from a tutorial agent: **durable state**, **enforced budgets**, and **step-level tracing**.
+A question comes in through a REST API. A Planner splits it into sub-questions, one Researcher per sub-question
+searches the live web, a Supervisor approves, skips or sends work back once, and a Writer assembles a cited report.
+Every run is saved to Redis after each step, so a crashed process picks up from the last finished step. Every
+citation in the report is checked against a real finding in code. Every run has a trace endpoint showing what each
+agent received, produced and spent.
 
-The system accepts a research question via a REST API, decomposes it into sub-questions using a Planner agent, sends each sub-question to a Researcher agent backed by live web search, and assembles the results into a fully cited report via a Writer agent. A Supervisor agent orchestrates the entire loop, enforces budgets at the graph level, and decides when the work is done.
-
-Every run is persisted to Redis after each node. A crashed or redeployed process picks up from the last completed step. Every claim in the final report is validated against a real finding record before the response is returned. Every run exposes a trace endpoint showing exactly what each agent received, produced, and spent.
-
----
-
-## Problem Statement
-
-### What existing approaches get wrong
-
-The standard approach to multi-agent research systems has four failure modes that appear in almost every implementation.
-
-**Agents defined by personality, not by schema.** Prompts like "you are a world-class researcher" produce unpredictable hand-offs. When the downstream agent receives output in the wrong shape, the system fails silently or produces hallucinated citations. The fix is to define every agent as a prompt plus a typed output schema using Pydantic models, so hand-offs are machine-checkable, not human-interpreted.
-
-**No budget enforcement.** A single uncapped run can cost more than the entire project budget. Telling the model to "be efficient" in a prompt is not a budget. The fix is to enforce ceilings in the graph itself — maximum sub-questions, maximum searches per sub-question, maximum total tokens, and a wall-clock ceiling — so the system stops spending regardless of what the model wants to do next.
-
-**Search failures treated as exceptions.** When a search times out, hits a paywall, or gets rate-limited, most implementations throw an exception that kills the run. The fix is to model every failure path as a typed state object the supervisor can inspect and route around, so the system degrades gracefully instead of crashing.
-
-**No trace.** When an agent returns a bad answer, there is no way to find out which step produced it, what inputs that step received, or how many tokens it consumed. The fix is to log every node transition — agent, input, output, tools called, tokens, latency — and expose it via an API endpoint. This is the single property that makes the system debuggable in production and defensible in an interview.
-
-### What this system does differently
-
-This system treats each of the four failure modes as a first-class engineering requirement with a test written before the code.
-
-Agents are typed schemas. The Planner, Researcher, and Writer each have a Pydantic model defining the exact shape of their output. The Supervisor validates that shape after every node transition before routing to the next step.
-
-Budgets are graph code. Sub-question count, per-question search count, total token ceiling, and wall-clock ceiling are all implemented as counter objects attached to the LangGraph shared state. They are checked at every edge. A prompt cannot override them.
-
-Search failures are states. The Live Search System returns one of four typed states on failure — NoResults, RateLimited, Paywalled, TimedOut — each of which the Supervisor can act on. None of them raise an exception.
-
-Every run has a trace. The Tracing System records agent name, input payload, output payload, tool calls, token count, and latency for every node in every run. It is stored in Redis alongside the run state and returned by `GET /research/{id}/trace`.
-
----
-
-## How It Differs from Standard Approaches
-
-### vs. a single LLM call with a search tool
-
-A single model call with search appended is not a research system. It is a single-turn completion with retrieval. It cannot decompose a complex question into parallel sub-questions, it cannot enforce a spending limit, it cannot resume from a failure, and it cannot explain what it did.
-
-This system uses a structured multi-agent graph where each agent has a single responsibility and a typed contract. The Supervisor checks outputs between agents rather than trusting a single model to self-regulate.
-
-### vs. a standard LangChain agent with tools
-
-LangChain agents with tool use are powerful for single-hop tasks. They become unreliable at multi-step research because there is no external structure enforcing completion quality. The model decides when it is done, which is not a reliable signal.
-
-This system uses LangGraph to make the control flow explicit. Nodes are agents. Edges are supervisor routing decisions. Budgets are counters in the shared state object, not instructions in a prompt. The model never decides when the run is done — the graph does.
-
-### vs. AutoGPT-style autonomous agents
-
-Autonomous agents run without a human-defined stopping condition. They accumulate cost and context until they either succeed or exceed a limit they set for themselves. They have no concept of "the plan is complete" separate from "the model thinks the plan is complete."
-
-This system uses a Planner-generated plan as the ground truth for completion. The Supervisor compares the accumulated findings against the original plan after every Researcher pass. The revision loop is capped at one resend. The run ends when the plan is covered or a budget is hit — whichever comes first.
-
-### vs. a RAG pipeline
-
-A RAG pipeline retrieves from a fixed corpus and answers in one step. It cannot issue live searches, cannot decompose a question, cannot track provenance across multiple sources over multiple turns, and cannot enforce spending.
-
-This project's Researcher agent issues live search via Tavily, fetches and extracts the full page content rather than trusting search snippets, tracks every finding as a record with claim, source URL, snippet, and timestamp, and passes only validated findings to the Writer.
+| Common failure in agent systems | What this project does instead |
+|---|---|
+| Agents defined by personality ("you are a world-class researcher"), so hand-offs break silently | Every agent returns a typed Pydantic schema through a forced function call; invalid output gets one repair attempt |
+| Budgets written into prompts ("be efficient") | Caps on sub-questions, searches, tokens, time and dollars are checked in graph code; a prompt cannot override them |
+| A failed search or fetch raises and kills the run | Failures become typed source statuses (`no_results`, `rate_limited`, `paywalled`, `timeout`, `blocked`, ...) the Supervisor can route around |
+| The model decides when it is done | The Planner's plan is the completion target; revisions are capped at one in code |
+| A provider outage kills the run | The LLM gateway retries and fails over between providers; agents never name a real model |
+| No way to see why an answer is bad | Every step's input, output, tool calls, tokens, cost and latency is stored and served by `GET /research/{id}/trace` |
 
 ---
 
@@ -110,8 +87,8 @@ This project's Researcher agent issues live search via Tavily, fetches and extra
 +-------------------+      POST /research  (202 + run_id)      +-----------------------------+
 |                   | ---------------------------------------> |        FastAPI Layer        |
 |    API Client     |      GET  /research/{id}                 |  - Bearer token auth        |
-| (curl, evaluate.py| <--------------------------------------- |    (secrets.compare_digest) |
-|  scripts, UI)     |      GET  /research/{id}/trace           |  - Rate limit (Redis count) |
+| (Streamlit UI,    | <--------------------------------------- |    (secrets.compare_digest) |
+|  curl, scripts)   |      GET  /research/{id}/trace           |  - Rate limit (Redis count) |
 |                   | <======= GET /research/{id}/events ===== |  - SSE event stream         |
 +-------------------+          (SSE, resumable by seq)         +--------------+--------------+
                                                                                |
@@ -132,9 +109,10 @@ This project's Researcher agent issues live search via Tavily, fetches and extra
 |                                                                                               |
 |  Every node runs through one wrapper:  check lock -> reuse snapshot if step already done ->   |
 |  tick active clock -> run -> trace step (tokens, cost, latency, tool calls) ->                |
+|  read run cost from the gateway (GET /v1/usage/{run_id}) ->                                   |
 |  commit state + snapshot in ONE Redis transaction -> emit event                               |
 |                                                                                               |
-|  BudgetService (budget.py): token / search / time / $ caps checked in code before every       |
+|  BudgetService (budget.py): token / search / time / cost caps checked in code before every    |
 |  search and model call; a reserve is kept for the Writer; downtime is never charged.          |
 +-------+-----------------------+-------------------------+-------------------------+-----------+
         |                       |                         |                         |
@@ -143,37 +121,57 @@ This project's Researcher agent issues live search via Tavily, fetches and extra
         |                       |  Pydantic-validated)    |                         |  pass 1)
         v                       v                         v                         v
 +---------------------+ +----------------------+ +-------------------------+ +------------------------+
-|  Redis 7 (AOF on)   | |  OpenAI API (llm.py) | |  Tavily Search API      | | arxiv-graphrag service |
-| - Run state JSON    | | - Planner: Plan      | |  (search.py, in thread) | | (graphrag_client.py)   |
-| - Step snapshots    | | - Extract: ClaimsOut | |           |             | | POST /ask + X-API-Key  |
-| - Active-runs set   | | - Supervisor:        | |           v             | |   |                    |
-| - Per-run cache     | |     DecisionOut      | |  Web pages (extract.py) | |   v                    |
-|   (search, pages)   | | - Writer: ReportDraft| | - SSRF guard, re-checked| | FastAPI :8000          |
-| - Run locks         | | - 1 repair retry,    | |   on every redirect hop | |  +- Neo4j (graph)      |
-| - Rate-limit counts | |   tenacity retries   | | - httpx, size cap       | |  +- Postgres/pgvector  |
-| - Event list +      | | - tokens charged to  | | - trafilatura text      | | cited arXiv passage -> |
-|   Pub/Sub channel   | |   the run budget     | | - quotes verified       | |   one finding          |
+|  Redis 7 (AOF on)   | | LLM gateway (llm.py) | |  Tavily Search API      | | arxiv-graphrag service |
+| - Run state JSON    | | - Planner: smart     | |  (search.py, in thread) | | (graphrag_client.py)   |
+| - Step snapshots    | | - Researcher: fast   | |           |             | | POST /ask + X-API-Key  |
+| - Active-runs set   | | - Supervisor: fast   | |           v             | |   |                    |
+| - Per-run cache     | | - Writer: smart      | |  Web pages (extract.py) | |   v                    |
+|   (search, pages)   | | - X-Feature = role,  | | - SSRF guard, re-checked| | FastAPI :8002          |
+| - Run locks         | |   X-Run-Id = run id  | |   on every redirect hop | |  +- Neo4j (graph)      |
+| - Rate-limit counts | | - 1 repair attempt,  | | - httpx, size cap       | |  +- Postgres/pgvector  |
+| - Event list +      | |   503 retried once;  | | - trafilatura text      | | cited arXiv passage -> |
+|   Pub/Sub channel   | |   gateway fails over | | - quotes verified       | |   one finding          |
 +---------------------+ +----------------------+ +-------------------------+ +------------------------+
 ```
 
 How a run flows:
 1. `POST /research` stores a queued run in Redis, emits `run_queued` and schedules it; the client gets a run id at once.
 2. The Planner turns the question into up to 5 sub-questions with search queries.
-3. Select picks every open sub-question; one Researcher per sub-question runs at the same time. Each one
-   searches Tavily, fetches pages through the SSRF guard, asks OpenAI for claims with exact quotes, and keeps
-   a claim only if its quote is really on the page. On pass 1 it can also ask the GraphRAG service.
-4. The Supervisor approves, skips, or asks for one revision with new queries; code decides alone when the
-   revision limit, searches or budget are used up.
+3. Select picks every open sub-question; one Researcher per sub-question runs at the same time. Each one searches
+   Tavily, fetches pages through the SSRF guard, asks the model for claims with exact quotes, and keeps a claim only
+   if its quote is really on the page. On pass 1 it can also ask the GraphRAG service.
+4. The Supervisor approves, skips, or asks for one revision with new queries; code decides alone when the revision
+   limit, searches or budget are used up.
 5. The Writer sees only the finding registry. Code strips any citation to an unknown finding, adds known
    limitations, and falls back to a report built from the findings if the writer fails.
-6. Every step is committed to Redis with a snapshot, so a killed worker's run is picked up by the sweeper
-   and continues from the last finished step. Events stream to the client over SSE.
+6. Every step is committed to Redis with a snapshot, so a killed worker's run is picked up by the sweeper and
+   continues from the last finished step. Events stream to the client over SSE.
+
+### How model calls reach a provider
+
+Agents name a **request class**, never a model. The gateway maps the class to a real provider and model, retries,
+and fails over when a provider breaks. No provider key lives in this project.
+
+| Agent | Request class | `X-Feature` |
+|---|---|---|
+| Planner | `smart` | `planner` |
+| Researcher (claim extraction) | `fast` | `researcher` |
+| Supervisor | `fast` | `supervisor` |
+| Writer | `smart` | `writer` |
+
+Every call also sends `X-Run-Id: <run_id>` and a fresh `X-Request-Id`. After every agent step the graph calls the
+gateway's `GET /v1/usage/{run_id}`; once the reported cost reaches `MAX_RUN_COST_USD`, research stops like any other
+budget (if the writer step pushed it over, the run ends as `budget_exceeded`). If the usage call fails, the run
+carries on and the token caps still apply. A gateway `503` (every provider degraded) is waited out once, using
+`Retry-After` capped at 30 s; a `400` is logged with its request id as a client bug.
+
+---
 
 ## How This Project and the GraphRAG Project Work Together
 
 Two separate projects, two separate jobs. This project answers **open questions from the live web**. The
-arxiv-graphrag project answers **questions about a fixed set of arXiv papers** it has already read and
-stored as a knowledge graph. This project can call it as a second, optional evidence source.
+arxiv-graphrag project answers **questions about a fixed set of arXiv papers** it has already read and stored as a
+knowledge graph. This project can call it as a second, optional evidence source.
 
 | | Multi-Agent Research Assistant (this project) | arxiv-graphrag (separate project) |
 |---|---|---|
@@ -183,9 +181,7 @@ stored as a knowledge graph. This project can call it as a second, optional evid
 | Output | A multi-section report; every claim cites a finding `[F-001]` that links to a fetched page | One answer citing paper chunk ids, with a citation check |
 | Freshness | As fresh as the web today | Only as fresh as the last ingest |
 | Strength | Breadth: any topic, many sources | Depth: connections between papers, methods and concepts |
-| Runs as | API on port 8001 (Docker), Redis | API on port 8000, UI on 8501, Neo4j, Postgres (Docker) |
-
-Combined, a report gets web breadth plus paper-level evidence when the question touches the papers GraphRAG holds.
+| Runs as | API on port 8001, UI on 8502, Redis (Docker) | API on port 8002, UI on 8501, Neo4j, Postgres (Docker) |
 
 ### Where GraphRAG is called
 
@@ -197,7 +193,7 @@ is set. Planner, Supervisor and Writer never call it.
  Question
     |
     v
- [1 Planner] --------- OpenAI ---------> 2-5 sub-questions, each with 1-3 search queries
+ [1 Planner] --------- gateway (smart) ---> 2-5 sub-questions, each with 1-3 search queries
     |
     v
  [2 Select] ---------- picks every open sub-question (up to MAX_PARALLEL_RESEARCH) for this round
@@ -208,7 +204,7 @@ is set. Planner, Supervisor and Writer never call it.
     |   3a  Web path (every pass)
     |       for each query:  Tavily search --> URL policy (no duplicates, max 2 pages per domain)
     |                          --> fetch page (SSRF guard, size cap) --> trafilatura text
-    |                          --> OpenAI extract: up to 3 claims, each with an exact quote
+    |                          --> gateway (fast) extract: up to 3 claims, each with an exact quote
     |                          --> keep a claim ONLY if its quote is really on the page
     |                          --> finding  origin="web",  source_url = the fetched page
     |
@@ -232,10 +228,10 @@ is set. Planner, Supervisor and Writer never call it.
  Findings registry  F-001, F-002, ...  (web and GraphRAG findings together, numbered across the run)
     |
     v
- [4 Supervisor] ------ OpenAI ---------> approve / skip / revise once (revision = web path only)
+ [4 Supervisor] ------ gateway (fast) ----> approve / skip / revise once (revision = web path only)
     |
     v  (loop back to Select until every sub-question is closed or a budget runs out)
- [5 Writer] ---------- OpenAI ---------> report that cites findings, e.g. "... [F-007]"
+ [5 Writer] ---------- gateway (smart) ---> report that cites findings, e.g. "... [F-007]"
     |
     v
  Code checks citations, adds limitations, renders references:
@@ -254,28 +250,16 @@ is set. Planner, Supervisor and Writer never call it.
 | `Title:` line of the passage | `source_title` |
 | `citations_ok` false, or `redirected` true | rejected: no finding is added |
 
-A GraphRAG finding is treated like any other: the Supervisor sees it when judging coverage, the Writer may cite
-it, and the reference list labels it `(graphrag)`. Web findings must pass the exact-quote check against the page
-this project fetched; GraphRAG findings rely on GraphRAG's own citation check instead, because the passage comes
-from GraphRAG's store, not from a page this project downloaded.
+A GraphRAG finding is treated like any other: the Supervisor sees it when judging coverage, the Writer may cite it,
+and the reference list labels it `(graphrag)`. Web findings must pass the exact-quote check against the page this
+project fetched; GraphRAG findings rely on GraphRAG's own citation check, because the passage comes from GraphRAG's
+store, not from a page this project downloaded.
 
 ### When GraphRAG is off or fails
 
 - `GRAPHRAG_URL` empty: step 3b is skipped. Everything else works the same.
 - GraphRAG down, slow (30 s timeout), wrong key (401), or no usable cited answer: the Researcher records a
   `graphrag` tool call in the trace with the outcome and carries on. A run never fails because of GraphRAG.
-- Inside Docker, `127.0.0.1` is the container itself, so `docker-compose.yml` points the API at
-  `http://host.docker.internal:8000`. Set `GRAPHRAG_DOCKER_URL=` (empty) in `.env` to turn it off there.
-
-### Setting it up
-
-1. Start the GraphRAG stack in its own folder: `docker compose up -d` (backend on 8000, UI on 8501).
-2. Optional but recommended: put the same random value in GraphRAG's `.env` as `API_KEY=` and in this project's
-   `.env` as `GRAPHRAG_TOKEN=`, then recreate GraphRAG's containers:
-   `docker compose up -d --force-recreate backend frontend` (a plain restart does not reload `.env`).
-3. In this project's `.env`: `GRAPHRAG_URL=http://127.0.0.1:8000`.
-4. Check the link: `.\.venv\Scripts\python.exe scripts/check_graphrag.py "How does DuetRAG improve retrieval-augmented generation?"`
-   It must end with `[ OK ]`.
 
 ---
 
@@ -284,83 +268,236 @@ from GraphRAG's store, not from a page this project downloaded.
 | Layer | Technology |
 |---|---|
 | Agent orchestration | LangGraph |
-| LLM inference | OpenAI API (`gpt-4o-mini` in the measurements; one model per role is configurable) |
+| LLM calls | `langchain-openai` `ChatOpenAI` pointed at the self-healing LLM gateway (OpenAI-compatible), request classes `fast` / `smart` |
 | Live search | Tavily |
 | Page extraction | httpx + trafilatura, with an SSRF guard re-checked on every redirect |
 | Optional second source | arxiv-graphrag service over HTTP |
-| Run state persistence | Redis |
+| Run state persistence | Redis 7 (AOF) |
 | API | FastAPI + server-sent events |
+| UI | Streamlit |
 | Schema validation | Pydantic |
 
 ---
 
 ## Key Design Decisions
 
-**Budgets live in graph code, not in prompts.** Every budget — sub-question count, searches per question, total tokens, wall clock — is a counter object in the LangGraph shared state checked at every routing edge. A prompt instruction to "be efficient" is not a budget and cannot be enforced. This decision makes cost behavior deterministic and testable.
+**Budgets live in graph code, not in prompts.** Sub-questions, searches, tokens, active time and cost are checked in
+code before every search and model call; the gateway's dollar figure is checked after every step. A prompt
+instruction to "be efficient" is not a budget. Cost behaviour is deterministic and testable.
 
-**Agents are schemas, not personalities.** Every agent is defined by a prompt, a tool set, and a typed Pydantic output schema. There are no personality descriptions. This makes every hand-off machine-checkable and makes failures specific enough to debug.
+**Agents are schemas, not personalities.** Every agent is a prompt, a tool set and a typed Pydantic output schema.
+Every hand-off is machine-checkable, so failures are specific enough to debug.
 
-**Search failures are typed states, not exceptions.** The Live Search System returns `NoResults`, `RateLimited`, `Paywalled`, or `TimedOut` — each a typed object the Supervisor can route around. This means a single failed search does not kill the run.
+**Search failures are typed states, not exceptions.** Search and fetch return a status (`no_results`,
+`rate_limited`, `paywalled`, `timeout`, `blocked`, ...) the Supervisor can route around. One failed search does not
+kill the run.
 
-**Revision is capped at one.** The Supervisor can send a Researcher pass back for revision exactly once per sub-question. Unlimited revision loops are how a single run costs twelve dollars. This cap is encoded in the graph, not communicated to the model.
+**Revision is capped at one.** The Supervisor can send a sub-question back once. Unlimited revision loops are how a
+single run costs twelve dollars. The cap is in the graph, not in the prompt.
+
+**Agents name a request class, not a model.** Provider choice, retries and failover belong to the gateway. This
+project sets `max_retries=0` so the two layers never retry on top of each other, and takes each call's cost from the
+gateway (`X-Gateway-Cost-USD`) and the run's total from `/v1/usage/{run_id}` instead of estimating it locally.
 
 ---
 
 ## What Did Not Work
 
-**Using model judgment to cap revisions.** The first implementation asked the Supervisor to decide whether another revision was "worth it." The model almost always said yes. The fix was to hardcode the cap to one revision in the graph and remove the decision from the model entirely.
+**Using model judgment to cap revisions.** The first Supervisor decided whether another revision was "worth it." It
+almost always said yes. The fix was a hard cap of one revision in the graph, with the decision taken away from the
+model.
 
-**Trusting search snippets.** The first Researcher implementation passed search snippets directly to the Writer. Snippets are truncated and often misleading. The fix was to fetch and extract the full page content and use that as the finding body. This increased latency per finding by roughly 800ms and was worth every millisecond.
+**Trusting search snippets.** The first Researcher passed search snippets straight to the Writer. Snippets are
+truncated and often misleading. The fix was to fetch and extract the full page and use that as the finding body.
+This added roughly 800 ms per finding and was worth it.
 
-**Letting the writer validate its own citations.** The first Writer prompt asked the model to only cite sources it had received. It cited sources it had not received. The fix was to extract every citation marker from the report and validate it against the finding store in deterministic code before the response was returned, regenerating if any marker failed to resolve.
+**Letting the writer validate its own citations.** The first Writer prompt asked the model to cite only sources it
+had received. It cited sources it had not received. The fix was to extract every citation marker from the report and
+check it against the finding store in code before the response is returned.
 
 ---
 
 ## Resume Line
 
-Built a multi-agent research system (LangGraph, OpenAI API, Tavily) with supervisor and worker topology, durable run state in Redis that resumes after a process kill, per-run token, search and time caps, and step-level tracing exposed through an API [median 68 s and $0.012 per fully cited report; 8/8 evaluation runs passed every citation and trace check; parallel research cut median latency 2.5x].
+Built a multi-agent research system (LangGraph, Tavily, a self-healing multi-provider LLM gateway) with supervisor
+and worker topology, durable run state in Redis that resumes after a process kill, per-run token, search, time and
+dollar caps, and step-level tracing exposed through an API [median 68 s and $0.012 per fully cited report; 8/8
+evaluation runs passed every citation and trace check; parallel research cut median latency 2.5x; a run with the
+first-choice provider broken mid-run still completed in 48 s through automatic failover].
 
 ---
 
 ## Setup
 
+Needs Docker, Python 3.13, a Tavily key, and the
+[self-healing LLM gateway](https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway) running with a
+`research-assistant` tenant key. Provider keys (OpenAI, Anthropic, Gemini, Groq) live only in the gateway.
+
 ```powershell
-cp .env.example .env                      # add OpenAI and Tavily keys, a 16+ character API_AUTH_TOKEN, model names
+docker network create llm-net             # once; shared with the gateway's compose stack
+cp .env.example .env                      # then fill in the values below
 python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe scripts/check_openai.py gpt-4o-mini   # must print [ OK ]
-docker compose up -d --build              # Redis, the API on :8001 and the web UI on :8502
+docker compose up -d                      # Redis, the API on :8001, the UI on 127.0.0.1:8502
 ```
 
-Open **http://localhost:8502**, type a question and press *Start research*. The page shows each step live,
-then the cited report (downloadable as Markdown), the sub-questions with the supervisor's decisions, every
-finding with its quote, every source with its fetch status, and the step-by-step trace. The UI calls the API
-server-side, so the token stays out of the browser; it listens on this machine only (127.0.0.1).
+| Variable | Value | Required |
+|---|---|---|
+| `API_AUTH_TOKEN` | 16+ characters, not a placeholder, e.g. `openssl rand -hex 24` | yes, the API will not start without it |
+| `GATEWAY_URL` | `http://localhost:8000/v1` on the host. `docker-compose.yml` sets `http://gateway:8000/v1` for the API container | yes |
+| `GATEWAY_KEY` | the gateway's `research-assistant` tenant key (from its `GATEWAY_KEYS`) | yes |
+| `TAVILY_API_KEY` | your Tavily key | not checked at start-up, but live search fails without it |
+| `GRAPHRAG_URL` | `http://127.0.0.1:8002` on the host; the API container uses `http://host.docker.internal:8002` | no; empty turns GraphRAG off |
 
-The same API can be used directly:
+Quick checks before a full run:
 
-```bash
-curl -X POST http://localhost:8001/research \
-  -H "Authorization: Bearer $API_AUTH_TOKEN" -H "Content-Type: application/json" \
-  -d '{"question": "How do LangGraph checkpointers persist agent state?", "budget_overrides": {"max_total_tokens": 40000}}'
-# returns 202: {"run_id": "run_0123456789ab", "status": "queued", "links": {...}}
-
-curl -H "Authorization: Bearer $API_AUTH_TOKEN" http://localhost:8001/research/run_0123456789ab
-# status, per-sub-question results, budget use, and the cited report when complete
-
-curl -H "Authorization: Bearer $API_AUTH_TOKEN" http://localhost:8001/research/run_0123456789ab/trace
-# every step: agent, input, output, tool calls, tokens, cost, latency
-
-curl -N -H "Authorization: Bearer $API_AUTH_TOKEN" http://localhost:8001/research/run_0123456789ab/events
-# live server-sent events, ending with report_completed or run_failed
+```powershell
+.\.venv\Scripts\python.exe scripts/try_planner.py "How does Redis persist data to disk?"   # one smart call through the gateway
+.\.venv\Scripts\python.exe scripts/check_graphrag.py "How does DuetRAG improve retrieval-augmented generation?"   # optional, must end with [ OK ]
 ```
+
+Open **http://localhost:8502**, type a question and press *Start research*. The page shows each step live, then the
+cited report (downloadable as Markdown), the sub-questions with the supervisor's decisions, every finding with its
+quote, every source with its fetch status, and the step-by-step trace. The UI calls the API server-side, so the
+token stays out of the browser.
+
+### Connecting GraphRAG
+
+1. Start the GraphRAG stack in its own folder: `docker compose up -d` (backend on 8002, UI on 8501).
+2. Optional but recommended: put the same random value in GraphRAG's `.env` as `API_KEY=` and in this project's
+   `.env` as `GRAPHRAG_TOKEN=`, then recreate GraphRAG's containers:
+   `docker compose up -d --force-recreate backend frontend` (a plain restart does not reload `.env`).
+3. In this project's `.env`: `GRAPHRAG_URL=http://127.0.0.1:8002`. To turn GraphRAG off only inside Docker, set
+   `GRAPHRAG_DOCKER_URL=` (empty).
+4. Run `scripts/check_graphrag.py` (above).
 
 ---
 
-## Running Tests
+## Deployment
+
+Local Docker Compose only (`docker-compose.yml`). The gateway runs in its own compose stack; the two meet on the
+external `llm-net` network.
+
+| Service | Ports | Networks | Notes |
+|---|---|---|---|
+| `redis` | `6379:6379` | default | `redis:7-alpine` with `--appendonly yes`; data in volume `redis_data`; healthcheck `redis-cli ping` |
+| `api` | `8001:8000` (8000 belongs to the gateway, 8002 to GraphRAG) | default, `llm-net` | built from `Dockerfile`, runs as a non-root user; reads `.env`; healthcheck `GET /health`; starts after Redis is healthy |
+| `frontend` | `127.0.0.1:8502:8501` (this machine only) | default | Streamlit, built from `frontend/`; gets only `API_AUTH_TOKEN` and `API_BASE_URL=http://api:8000`, not the whole `.env`; healthcheck on Streamlit's `/_stcore/health`; starts after the API is healthy |
+
+- `api` and `frontend` restart `unless-stopped`.
+- `API_AUTH_TOKEN` is required: compose will not start the frontend without it, and the API will not start if it
+  is missing, shorter than 16 characters or a placeholder.
+- Only the API joins `llm-net`; Redis and the frontend cannot reach the gateway.
+
+| After | Run |
+|---|---|
+| editing `.env` | `docker compose up -d --force-recreate api` (a restart does not reload `env_file`) |
+| changing code | `docker compose up -d --build` |
+
+---
+
+## Testing
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -q                       # offline: fake model, search and pages on fakeredis
 $env:REAL_REDIS_URL="redis://localhost:6379/15"               # optional: store tests also on a real Redis (db 15 is wiped)
 .\.venv\Scripts\python.exe -m pytest -q
-.\.venv\Scripts\python.exe scripts/evaluate.py "Your question"  # live end-to-end check against the running API
 ```
+
+275 test functions in 13 files under `tests/`, collected as 606 cases with parametrisation. Last run (2026-12-04):
+576 passed, 30 skipped (the real-Redis store tests, skipped when `REAL_REDIS_URL` is unset), in 67 s. No network,
+gateway or keys needed.
+
+Scripts against real services:
+
+| Script | Needs | What it does |
+|---|---|---|
+| `scripts/evaluate.py "question"` | the API running (`--url`, default `http://localhost:8001`) | Starts a run through the API and checks it: report not a code fallback, every `[F-xxx]` maps to a finding, cited pages were fetched, trace has all four agents, caps held, event stream ends cleanly. `--budget KEY=VALUE --expect-partial` tests a budget stop; `--resume RUN_ID` checks a run that was killed and resumed. Exits 0 only if every check passes; appends each run to `data/eval_results.jsonl` |
+| `scripts/run_through_gateway.py "question"` | gateway, Redis, Tavily | Runs one question end to end in-process (3 sub-questions by default, `--max-sub-questions`) and prints the result, the gateway's `GET /v1/usage/{run_id}`, and which provider served each agent (from the `X-Gateway-Provider` header) |
+| `scripts/check_graphrag.py "question"` | the GraphRAG stack | Checks GraphRAG health and auth (401 means `GRAPHRAG_TOKEN` does not match), then turns one answer into a finding; ends with `[ OK ]` |
+| `scripts/try_planner.py "question"` | gateway | Runs only the Planner and prints the plan |
+
+**Outage demo.** `python scripts/e2e_research.py` in the gateway repository runs a research question through this
+project with Groq broken halfway. It produced the 48 s / 29 calls / $0.028 result above.
+
+---
+
+## Documentation
+
+### API
+
+All endpoints except `/health` need `Authorization: Bearer <API_AUTH_TOKEN>` and are rate-limited
+(`RATE_LIMIT_PER_MINUTE` per caller; over it returns `429` with `Retry-After: 60`). Run ids are `run_` plus 12 hex
+characters.
+
+| Method and path | Purpose | Response |
+|---|---|---|
+| `GET /health` | Liveness, no auth | `200` when Redis answers, else `503`; body has `redis`, `llm_gateway`, `graphrag`, `cost_cap_active` |
+| `POST /research` | Start a run. Body: `question` (10–2000 characters) and optional `budget_overrides` (alias `budget`) with any of `max_sub_questions`, `max_searches_per_sub_question`, `max_total_searches`, `max_total_tokens`, `max_cost_usd`, `max_duration_seconds`, `max_revision_attempts`, `max_run_cost_usd`. Values above the server's limits are ignored | `202` with `run_id`, `status` and `links` to the three endpoints below |
+| `GET /research/{run_id}` | Run state | status, stage, plan, per-sub-question status, counts, budget use (including `gateway_cost_usd`, `gateway_calls`, `gateway_failovers`) and the report when done; `404` if unknown |
+| `GET /research/{run_id}/trace` | Full trace | every step (agent, input, output, tool calls, tokens, cost, latency), supervisor decisions, sources and findings |
+| `GET /research/{run_id}/events` | Live events as server-sent events | resumes after `?after=<seq>` or the `Last-Event-ID` header; ends with `report_completed` or `run_failed` |
+
+```bash
+curl -X POST http://localhost:8001/research \
+  -H "Authorization: Bearer $API_AUTH_TOKEN" -H "Content-Type: application/json" \
+  -d '{"question": "How do LangGraph checkpointers persist agent state?", "budget_overrides": {"max_total_tokens": 40000}}'
+# 202: {"run_id": "run_0123456789ab", "status": "queued", "links": {...}}
+
+curl -N -H "Authorization: Bearer $API_AUTH_TOKEN" http://localhost:8001/research/run_0123456789ab/events
+```
+
+### Configuration
+
+From `.env.example`. Budgets are server ceilings; a request can only lower them.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TAVILY_API_KEY` | – | web search |
+| `API_AUTH_TOKEN` | – | bearer token for the API; required, 16+ characters |
+| `RATE_LIMIT_PER_MINUTE` | 20 | requests per caller per minute |
+| `REDIS_URL` | `redis://localhost:6379/0` | compose sets `redis://redis:6379/0` |
+| `RUN_TTL_SECONDS` | 86400 | how long run data stays in Redis |
+| `MAX_SUB_QUESTIONS` | 5 | sub-questions per plan |
+| `MAX_SEARCHES_PER_SUB_QUESTION` | 3 | searches per sub-question |
+| `MAX_TOTAL_SEARCHES` | 15 | searches per run |
+| `MAX_TOTAL_TOKENS` | 150000 | tokens per run |
+| `MAX_COST_USD` | 1.00 | cost cap summed from each call's gateway-reported cost, checked before every call |
+| `MAX_DURATION_SECONDS` | 240 | active time per run (downtime is not charged) |
+| `MAX_REVISION_ATTEMPTS` | 1 | supervisor revisions per sub-question (0–2) |
+| `WRITER_RESERVE_FRACTION` | 0.25 | share of tokens, cost and time kept for the writer (0.05–0.6) |
+| `WRITER_RESERVE_SECONDS` | 45 | seconds kept for the writer |
+| `RESULTS_PER_SEARCH` | 4 | Tavily results per search |
+| `MAX_RESULTS_PER_DOMAIN` | 2 | pages used per domain |
+| `MAX_CLAIMS_PER_PAGE` | 3 | claims extracted per page |
+| `EXTRACTION_TIMEOUT_SECONDS` | 10 | page fetch timeout |
+| `MAX_EXTRACTED_CHARS` | 6000 | page text sent to the model |
+| `MAX_DOWNLOAD_BYTES` | 2000000 | page download cap |
+| `MAX_PARALLEL_RESEARCH` | 5 | sub-questions researched at the same time; 1 = one by one |
+| `GATEWAY_URL` | `http://localhost:8000/v1` | the LLM gateway; required |
+| `GATEWAY_KEY` | – | the gateway's `research-assistant` tenant key; required |
+| `MAX_RUN_COST_USD` | 0.50 | dollar ceiling per run, checked against the gateway's `/usage/{run_id}` after every agent step |
+| `GRAPHRAG_URL` | empty (off) | e.g. `http://127.0.0.1:8002` |
+| `GRAPHRAG_TOKEN` | empty | must equal `API_KEY` in GraphRAG's `.env` |
+| `LOCK_TTL_SECONDS` | 30 | per-run lock lifetime |
+| `SWEEP_INTERVAL_SECONDS` | 15 | how often unfinished runs are picked up |
+
+### Code map
+
+| Path | Role |
+|---|---|
+| `src/api.py` | FastAPI app: auth, rate limit, the five endpoints, start-up recovery and the sweeper |
+| `src/graph.py` | LangGraph state machine, per-step commit wrapper, locks, resume, gateway cost check |
+| `src/agents.py` | Planner, Researcher, Supervisor, Writer, and the agent-to-request-class table (`ROLES`) |
+| `src/llm.py` | Gateway client: `make_llm`, structured calls with repair and 503 handling, `fetch_usage` |
+| `src/budget.py` | Token, search, time and cost caps, writer reserve |
+| `src/search.py` | Tavily search; errors become statuses |
+| `src/extract.py` | Safe page fetch (SSRF guard, size cap) and text extraction |
+| `src/sources.py` | URL rules, quote checks, citation checks (pure functions) |
+| `src/report.py` | Turns a writer draft, or the raw findings, into a checked, cited report |
+| `src/graphrag_client.py` | Optional arxiv-graphrag source: one cited answer becomes one finding |
+| `src/store.py` | Redis: run state, snapshots, cache, locks, rate limits, event stream |
+| `src/models.py` | Shared Pydantic models (run state, plan, findings, statuses) |
+| `src/config.py` | Settings from `.env` and the start-up checks |
+| `frontend/` | Streamlit UI (`app.py`) and its server-side API client |
+| `scripts/` | Live checks and evaluation (see Testing) |
+| `tests/` | Offline pytest suite |
