@@ -44,7 +44,7 @@ docker network create llm-net; docker compose up -d   # then open http://localho
 ```
 
 _Needs the [LLM gateway](https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway) running and a few keys in
-`.env`. Jump to the [quickstart](#quickstart) or the full [setup guide](docs/SETUP.md)._
+`.env`. Jump to [setup info](#setup-info) or the full [setup guide](docs/SETUP.md)._
 
 ## Demo
 
@@ -69,6 +69,13 @@ and new problems appear:
 - **No way to debug.** When the answer is wrong, nothing shows which step went wrong or what it was given.
 - **One provider, one point of failure.** When the model provider has an outage, every run fails with it.
 
+> 🖼️ **Image coming soon:** _a typical agent run going wrong: an invented citation, a runaway loop, or a lost run._
+
+<!--
+Add the image under docs/screenshots/ and replace the placeholder above with:
+![The problem](docs/screenshots/problem.png)
+-->
+
 ## How it solves it
 
 **A planner, parallel researchers, a supervisor and a writer, on a LangGraph state machine.** Each agent returns a
@@ -88,6 +95,14 @@ typed Pydantic schema, so every hand-off can be checked by code.
   supervisor can route around.
 - **A gateway in front of the models.** Agents ask for a request class (`smart` or `fast`), never a model. The gateway
   picks the provider, fails over when one breaks, and reports the real cost of each run back to this project.
+
+> 🖼️ **Image coming soon:** _the agent flow: planner, parallel researchers, supervisor and writer, with Redis, the
+> gateway and Graph RAG around them._
+
+<!--
+Add the image under docs/screenshots/ and replace the placeholder above with:
+![How it works](docs/screenshots/how-it-works.png)
+-->
 
 See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the diagrams, the design decisions and what did not work.
 
@@ -142,39 +157,104 @@ This is one of four projects that work together. Each one has its own repo, and 
 
 More in [ECOSYSTEM.md](docs/ECOSYSTEM.md).
 
-## Quickstart
+## Setup info
 
-**Prerequisites.** Docker, Python 3.13, a Tavily key, and the
-[LLM gateway](https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway) running with a `research-assistant`
-tenant key.
+**Prerequisites (every OS).**
 
-**Configure.** Copy `.env.example` to `.env` and set `API_AUTH_TOKEN` (16+ characters), `GATEWAY_KEY` and
-`TAVILY_API_KEY`.
+- Docker with Docker Compose
+- Python 3.13
+- A [Tavily](https://tavily.com) API key
+- The [LLM gateway](https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway) running, with a
+  `research-assistant` tenant key
+
+**Configure (every OS).** Copy `.env.example` to `.env` (the commands are below) and set these three values:
+
+| Variable | Value |
+|---|---|
+| `API_AUTH_TOKEN` | 16+ random characters; make one with `python -c "import secrets; print(secrets.token_hex(24))"` |
+| `GATEWAY_KEY` | the gateway's `research-assistant` tenant key |
+| `TAVILY_API_KEY` | your Tavily key |
+
+Once the stack is up, open http://localhost:8502 and press *Start research*. Full details, including the optional
+Graph RAG link, are in [docs/SETUP.md](docs/SETUP.md).
+
+### Windows
+
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and Python 3.13 from
+[python.org](https://www.python.org/downloads/). Run in PowerShell, from the repo folder:
 
 ```powershell
-cp .env.example .env
+Copy-Item .env.example .env              # then edit .env
+docker network create llm-net            # once; shared with the gateway
+docker compose up -d                     # Redis, the API on :8001, the UI on 127.0.0.1:8502
 ```
 
-**Run.** The network is shared with the gateway and only needs creating once.
+Call the API (PowerShell's `curl` is a different command, so use `Invoke-RestMethod`):
 
 ```powershell
-docker network create llm-net
-docker compose up -d          # Redis, the API on :8001, the UI on 127.0.0.1:8502
+$env:API_AUTH_TOKEN = "<the token from .env>"
+Invoke-RestMethod -Method Post -Uri http://localhost:8001/research `
+  -Headers @{ Authorization = "Bearer $env:API_AUTH_TOKEN" } -ContentType "application/json" `
+  -Body '{"question": "How do LangGraph checkpointers persist agent state?"}'
 ```
 
-**Ask.** Open http://localhost:8502 and press *Start research*, or call the API:
+Run the tests (offline, no keys needed):
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+### Linux
+
+Install [Docker Engine](https://docs.docker.com/engine/install/) with the Compose plugin, and Python 3.13 from your
+package manager. If `docker` needs `sudo`, add yourself to the `docker` group or prefix the docker commands with
+`sudo`.
 
 ```bash
+cp .env.example .env                     # then edit .env
+docker network create llm-net            # once; shared with the gateway
+docker compose up -d                     # Redis, the API on :8001, the UI on 127.0.0.1:8502
+```
+
+Call the API:
+
+```bash
+export API_AUTH_TOKEN="<the token from .env>"
 curl -X POST http://localhost:8001/research \
   -H "Authorization: Bearer $API_AUTH_TOKEN" -H "Content-Type: application/json" \
   -d '{"question": "How do LangGraph checkpointers persist agent state?"}'
 ```
 
-**Test.** The suite runs offline, with no keys:
+Run the tests (offline, no keys needed):
 
-```powershell
-python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe -m pytest -q
+```bash
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pytest -q
+```
+
+### macOS
+
+Install [Docker Desktop](https://www.docker.com/products/docker-desktop/) and Python 3.13
+(`brew install python@3.13`, or the installer from [python.org](https://www.python.org/downloads/)). Run in
+Terminal, from the repo folder:
+
+```bash
+cp .env.example .env                     # then edit .env
+docker network create llm-net            # once; shared with the gateway
+docker compose up -d                     # Redis, the API on :8001, the UI on 127.0.0.1:8502
+```
+
+Calling the API works the same as on Linux (`export` the token, then `curl`).
+
+Run the tests (offline, no keys needed):
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pytest -q
 ```
 
 ## Learn more

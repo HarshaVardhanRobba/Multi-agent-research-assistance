@@ -10,28 +10,59 @@
 - The [self-healing LLM gateway](https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway) running, with a
   `research-assistant` tenant key. Provider keys (OpenAI, NVIDIA NIM, Gemini, ...) live only in the gateway.
 
+| OS | Docker | Python 3.13 |
+|---|---|---|
+| Windows | [Docker Desktop](https://www.docker.com/products/docker-desktop/) | [python.org](https://www.python.org/downloads/) installer |
+| Linux | [Docker Engine](https://docs.docker.com/engine/install/) with the Compose plugin; add yourself to the `docker` group or use `sudo` | your package manager |
+| macOS | [Docker Desktop](https://www.docker.com/products/docker-desktop/) | `brew install python@3.13` or the [python.org](https://www.python.org/downloads/) installer |
+
 ## Install and start
+
+Run from the repo folder. After copying `.env.example`, fill in the values in the table below.
+
+**Windows (PowerShell)**
 
 ```powershell
 docker network create llm-net             # once; shared with the gateway's compose stack
-cp .env.example .env                      # then fill in the values below
-python -m venv .venv; .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env               # then fill in the values below
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 docker compose up -d                      # Redis, the API on :8001, the UI on 127.0.0.1:8502
 ```
 
+**Linux and macOS (bash or zsh)**
+
+```bash
+docker network create llm-net             # once; shared with the gateway's compose stack
+cp .env.example .env                      # then fill in the values below
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+docker compose up -d                      # Redis, the API on :8001, the UI on 127.0.0.1:8502
+```
+
+The Python environment is only needed for the check scripts and tests; the stack itself runs in Docker.
+
 | Variable | Value | Required |
 |---|---|---|
-| `API_AUTH_TOKEN` | 16+ characters, not a placeholder, e.g. `openssl rand -hex 24` | yes, the API will not start without it |
+| `API_AUTH_TOKEN` | 16+ characters, not a placeholder, e.g. `python -c "import secrets; print(secrets.token_hex(24))"` | yes, the API will not start without it |
 | `GATEWAY_URL` | `http://localhost:8000/v1` on the host. `docker-compose.yml` sets `http://gateway:8000/v1` for the API container | yes |
 | `GATEWAY_KEY` | the gateway's `research-assistant` tenant key (from its `GATEWAY_KEYS`) | yes |
 | `TAVILY_API_KEY` | your Tavily key | not checked at start-up, but live search fails without it |
 | `GRAPHRAG_URL` | `http://127.0.0.1:8002` on the host; the API container uses `http://host.docker.internal:8002` | no; empty turns GraphRAG off |
 
-Quick checks before a full run:
+Quick checks before a full run (the first makes one `smart` call through the gateway; the second is optional and
+must end with `[ OK ]`):
 
 ```powershell
-.\.venv\Scripts\python.exe scripts/try_planner.py "How does Redis persist data to disk?"   # one smart call through the gateway
-.\.venv\Scripts\python.exe scripts/check_graphrag.py "How does DuetRAG improve retrieval-augmented generation?"   # optional, must end with [ OK ]
+# Windows
+.\.venv\Scripts\python.exe scripts/try_planner.py "How does Redis persist data to disk?"
+.\.venv\Scripts\python.exe scripts/check_graphrag.py "How does DuetRAG improve retrieval-augmented generation?"
+```
+
+```bash
+# Linux and macOS
+.venv/bin/python scripts/try_planner.py "How does Redis persist data to disk?"
+.venv/bin/python scripts/check_graphrag.py "How does DuetRAG improve retrieval-augmented generation?"
 ```
 
 Open **http://localhost:8502**, type a question and press *Start research*. The page shows each step live, then the
