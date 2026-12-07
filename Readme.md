@@ -7,12 +7,21 @@
 <p>Every claim is checked against its source, every run can be traced step by step, and no run can overspend.</p>
 
 <p>
-  <a href="#overview">Overview</a> ·
+   <a href="#overview">Overview</a> ·
   <a href="#the-problem">Problem</a> ·
   <a href="#how-it-solves-it">Solution</a> ·
   <a href="#before-and-after">Before and after</a> ·
   <a href="#setup-info">Setup</a> ·
   <a href="#learn-more">Docs</a>
+</p>
+
+<p>
+  <a href="docs/RESULTS.md"><strong>Results</strong></a> ·
+  <a href="docs/ARCHITECTURE.md"><strong>Architecture</strong></a> ·
+  <a href="docs/SETUP.md"><strong>Setup</strong></a> ·
+  <a href="docs/API.md"><strong>API</strong></a> ·
+  <a href="docs/TESTING.md"><strong>Testing</strong></a> ·
+  <a href="docs/ECOSYSTEM.md"><strong>Connected projects</strong></a>
 </p>
 
 <p>
