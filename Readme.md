@@ -46,6 +46,16 @@ docker network create llm-net; docker compose up -d   # then open http://localho
 _Needs the [LLM gateway](https://github.com/HarshaVardhanRobba/Self-healing-LLM-gateway) running and a few keys in
 `.env`. Jump to the [quickstart](#quickstart) or the full [setup guide](docs/SETUP.md)._
 
+## Demo
+
+> 🎬 **Demo video coming soon.** A 90-second walkthrough: a question goes in, the agents work live, a cited report
+> comes out, then the trace is opened.
+
+<!--
+Replace the placeholder above with the video once it is recorded, e.g.:
+[![90-second demo](docs/screenshots/demo-thumbnail.png)](https://www.youtube.com/watch?v=VIDEO_ID)
+-->
+
 ## The problem
 
 Ask one model call to research a question and you get an answer with no reliable sources. Wrap it in an agent loop
@@ -93,6 +103,32 @@ See [ARCHITECTURE.md](docs/ARCHITECTURE.md) for the diagrams, the design decisio
 | Cost of a run | whatever the model decided to spend | median **$0.012**, hard ceiling per run (`MAX_RUN_COST_USD`) |
 
 Numbers and how they were measured: [RESULTS.md](docs/RESULTS.md).
+
+## Results in pictures
+
+> 📊 **Charts coming soon.** The numbers above come from measured runs; the charts that show them are not made yet.
+
+| Latency per run | Cost per run | Provider outage during a run |
+|---|---|---|
+| _chart: time to cited report, parallel vs one at a time_ | _chart: cost per run against the per-run ceiling_ | _gateway dashboard: provider breaks, calls fail over, the run completes_ |
+
+<!--
+Add the images under docs/screenshots/ and replace the table above with:
+| ![Latency per run](docs/screenshots/chart-latency.png) | ![Cost per run](docs/screenshots/chart-cost.png) | ![Outage run](docs/screenshots/outage-run.png) |
+-->
+
+## Screenshots
+
+> 🖼️ **Screenshots coming soon.**
+
+| Streamlit UI during a run | Finished report with citations | Run trace |
+|---|---|---|
+| _each agent step appears live_ | _`[F-xxx]` citations and the reference list_ | _agent, tool calls, tokens, cost and latency per step_ |
+
+<!--
+Add the PNGs under docs/screenshots/ and replace the table above with:
+| ![Streamlit UI during a run](docs/screenshots/ui-running.png) | ![Report with citations](docs/screenshots/report-citations.png) | ![Run trace](docs/screenshots/run-trace.png) |
+-->
 
 ## Part of a connected system
 

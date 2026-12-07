@@ -68,14 +68,42 @@ store tests, which need `REAL_REDIS_URL`), in 67 s. See [TESTING.md](TESTING.md)
 - the parallel-run table repeated through the gateway
 - a formal kill test (a run killed on purpose mid-step and checked for resume)
 
-## Screenshots
+## Charts
+
+> 📊 **Coming soon.** Space for charts built from the measured runs above.
+
+| Chart | Shows | Data source |
+|---|---|---|
+| Latency per run | time to cited report, parallel vs one at a time, all 13 runs | `data/eval_results.jsonl` (local, gitignored) |
+| Cost and tokens per run | each run against the per-run ceiling | `data/eval_results.jsonl` (local, gitignored) |
+| Outage run timeline | calls per provider over the run, the break, the failover | gateway dashboard |
 
 <!--
-Add the PNGs under docs/screenshots/, then remove this comment wrapper.
-
-![Streamlit UI during a run: each agent step appears live](screenshots/ui-running.png)
-![A finished report with [F-xxx] citations and its reference list](screenshots/report-citations.png)
-![The run trace: agent, tool calls, tokens, cost and latency per step](screenshots/run-trace.png)
+Add the images under docs/screenshots/ and list them here:
+![Latency per run](screenshots/chart-latency.png)
+![Cost per run](screenshots/chart-cost.png)
+![Outage run timeline](screenshots/outage-run.png)
 -->
 
-_Screenshots are not added yet._
+## Screenshots
+
+> 🖼️ **Coming soon.**
+
+| Screenshot | Shows |
+|---|---|
+| Streamlit UI during a run | each agent step appearing live |
+| Finished report | `[F-xxx]` citations and the reference list |
+| Run trace | agent, tool calls, tokens, cost and latency per step |
+| Gateway dashboard during the outage run | the breaker opening and cost by feature for each agent |
+
+<!--
+Add the PNGs under docs/screenshots/ and list them here:
+![Streamlit UI during a run](screenshots/ui-running.png)
+![A finished report with citations](screenshots/report-citations.png)
+![The run trace](screenshots/run-trace.png)
+![Gateway dashboard during the outage run](screenshots/gateway-outage.png)
+-->
+
+## Demo video
+
+> 🎬 **Coming soon.** A 90-second walkthrough from question to cited report, then the trace.
